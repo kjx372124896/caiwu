@@ -65,6 +65,15 @@ export default function AccountsPage(): JSX.Element {
     return ordered
   }, [accounts, accountTypes])
 
+  const onOpenEnv = async (id: string): Promise<void> => {
+    setError(null)
+    try {
+      await window.workbench.accounts.openEnv(id)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
   const onSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     const trimmed = name.trim()
@@ -125,10 +134,7 @@ export default function AccountsPage(): JSX.Element {
                 <span className={`account-status status-${account.loginStatus}`}>
                   {loginStatusLabel(account.loginStatus)}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void window.workbench.accounts.openEnv(account.id)}
-                >
+                <button type="button" onClick={() => void onOpenEnv(account.id)}>
                   打开环境
                 </button>
               </li>

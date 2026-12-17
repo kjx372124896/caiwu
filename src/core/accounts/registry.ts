@@ -1,3 +1,4 @@
+import { DIR_NAME_RE } from '../profiles/dirs'
 import {
   AccountFieldsError,
   UnknownAccountTypeError,
@@ -40,6 +41,12 @@ export function createAccountTypeRegistry(): AccountTypeRegistry {
     },
     get,
     register(def) {
+      if (!DIR_NAME_RE.test(def.type)) {
+        throw new Error(`Invalid account type name: ${JSON.stringify(def.type)}`)
+      }
+      if (!DIR_NAME_RE.test(def.profilePrefix)) {
+        throw new Error(`Invalid profile prefix: ${JSON.stringify(def.profilePrefix)}`)
+      }
       if (types.has(def.type)) {
         throw new Error(`Account type already registered: ${def.type}`)
       }

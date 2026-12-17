@@ -65,6 +65,14 @@ interface ExceptionDbRow {
   handled_at: string | null
 }
 
+function stringifyParams(params: unknown): string {
+  try {
+    return JSON.stringify(params) ?? '{}'
+  } catch {
+    return '{}'
+  }
+}
+
 export function exceptionBizKey(
   itemId: string,
   period: string,
@@ -108,7 +116,7 @@ export async function runReconciliation(
       `INSERT INTO reconciliation_runs
          (id, item_id, period, params_json, input_raw_file_ids_json, status, error, details_json, started_at, finished_at)
        VALUES (?, ?, ?, ?, '[]', 'failed', ?, '[]', ?, ?)`
-    ).run(runId, item.id, period, JSON.stringify(input.params), message, startedAt, finishedAt)
+    ).run(runId, item.id, period, stringifyParams(input.params), message, startedAt, finishedAt)
     throw err
   }
 
@@ -123,7 +131,7 @@ export async function runReconciliation(
       runId,
       item.id,
       period,
-      JSON.stringify(input.params),
+      stringifyParams(input.params),
       JSON.stringify(result.inputRawFileIds ?? []),
       JSON.stringify(result.details),
       startedAt,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type JSX } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type JSX } from 'react'
 import { formatCents } from '../../../core/money'
 import type { Store } from '../../../core/records/service'
 import type { Disposition, ExceptionRow, LatestRun } from '../../../core/reconciliations/runner'
@@ -47,6 +47,9 @@ export default function ReconciliationPage(): JSX.Element {
   const [result, setResult] = useState<LatestRun | null | undefined>(undefined)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const selectionRef = useRef({ itemId, period })
+  selectionRef.current = { itemId, period }
+  const latestRequestRef = useRef(0)
 
   useEffect(() => {
     let cancelled = false
@@ -71,14 +74,16 @@ export default function ReconciliationPage(): JSX.Element {
   }, [])
 
   useEffect(() => {
+    setResult(undefined)
     if (!itemId || !period) return
     let cancelled = false
+    const requestId = ++latestRequestRef.current
     const fetchLatest = async (): Promise<void> => {
       try {
         const latest = await window.workbench.reconciliations.latest(itemId, period)
-        if (!cancelled) setResult(latest)
+        if (!cancelled && requestId === latestRequestRef.current) setResult(latest)
       } catch (e) {
-        if (!cancelled) setError(errorMessage(e))
+        if (!cancelled && requestId === latestRequestRef.current) setError(errorMessage(e))
       }
     }
     void fetchLatest()
@@ -115,8 +120,18 @@ export default function ReconciliationPage(): JSX.Element {
   }, [result])
 
   const refreshLatest = async (targetItemId: string, targetPeriod: string): Promise<void> => {
+    const current = selectionRef.current
+    if (current.itemId !== targetItemId || current.period !== targetPeriod) return
+    const requestId = ++latestRequestRef.current
     const latest = await window.workbench.reconciliations.latest(targetItemId, targetPeriod)
-    setResult(latest)
+    const after = selectionRef.current
+    if (
+      requestId === latestRequestRef.current &&
+      after.itemId === targetItemId &&
+      after.period === targetPeriod
+    ) {
+      setResult(latest)
+    }
   }
 
   const onRun = async (event: FormEvent<HTMLFormElement>): Promise<void> => {

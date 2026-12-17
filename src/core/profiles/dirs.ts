@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-const DIR_NAME_RE = /^[a-z0-9][a-z0-9-]*$/
+export const DIR_NAME_RE = /^[a-z0-9][a-z0-9-]*$/
 const MAX_DIR_NAME_LENGTH = 64
 
 export class InvalidProfileDirError extends Error {

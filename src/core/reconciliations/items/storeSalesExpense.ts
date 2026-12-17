@@ -65,7 +65,7 @@ export const storeSalesExpenseItem: ReconciliationItem<StoreSalesExpenseParams> 
     }
 
     const orderSales = new Map<string, StoreTotals>()
-    const orderExpense = new Map<string, StoreTotals>()
+    const orderExpense = new Map<string, number>()
     const orderNosByStore = new Map<string, Set<string>>()
     for (const o of orders) {
       const sales = orderSales.get(o.store_id) ?? { count: 0, cents: 0 }
@@ -73,10 +73,7 @@ export const storeSalesExpenseItem: ReconciliationItem<StoreSalesExpenseParams> 
       sales.cents += Number(o.amount_cents)
       orderSales.set(o.store_id, sales)
 
-      const expense = orderExpense.get(o.store_id) ?? { count: 0, cents: 0 }
-      expense.count += 1
-      expense.cents += Number(o.expense_cents)
-      orderExpense.set(o.store_id, expense)
+      orderExpense.set(o.store_id, (orderExpense.get(o.store_id) ?? 0) + Number(o.expense_cents))
 
       const orderNos = orderNosByStore.get(o.store_id) ?? new Set<string>()
       orderNos.add(o.order_no)
@@ -106,13 +103,12 @@ export const storeSalesExpenseItem: ReconciliationItem<StoreSalesExpenseParams> 
     const details: ItemResult['details'] = []
     for (const store of ctx.stores) {
       const ordersForStore = orderSales.get(store.id) ?? { count: 0, cents: 0 }
-      const expenseForStore = orderExpense.get(store.id) ?? { count: 0, cents: 0 }
+      const expenseCents = orderExpense.get(store.id) ?? 0
       const refundsForStore = refundTotals.get(store.id) ?? { count: 0, cents: 0 }
 
       const orderSalesCents = ordersForStore.cents
       const refundCount = refundsForStore.count
       const refundCents = refundsForStore.cents
-      const expenseCents = expenseForStore.cents
       const salesCents = orderSalesCents - refundCents
       const netCents = salesCents - expenseCents
 

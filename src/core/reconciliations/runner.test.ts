@@ -226,6 +226,20 @@ describe('reconciliation runner', () => {
     expect(latest.status).toBe('success')
   })
 
+  it('keeps the original error when params cannot be serialised for the failed run record', async () => {
+    const item = fakeItem([])
+    item.failWith(new Error('原始错误'))
+    await expect(
+      runReconciliation(db, item, { period: '2026-11', params: { flag: true, bad: BigInt(1) } })
+    ).rejects.toThrow('原始错误')
+    const failed = db
+      .prepare("SELECT status, error, params_json FROM reconciliation_runs WHERE item_id = 'fake'")
+      .get() as Record<string, unknown>
+    expect(failed.status).toBe('failed')
+    expect(failed.error).toBe('原始错误')
+    expect(failed.params_json).toBe('{}')
+  })
+
   it('returns null from getLatestRun when only failed runs exist', async () => {
     const item = fakeItem([])
     item.failWith(new Error('boom'))

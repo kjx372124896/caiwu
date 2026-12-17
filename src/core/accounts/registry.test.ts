@@ -17,4 +17,21 @@ describe('account type registry', () => {
     expect(() => r.register({ type: 'supplier', label: 'x', profilePrefix: 'x', fields: [] })).toThrow(/already/)
     expect(() => r.get('nope')).toThrow(/unknown/i)
   })
+
+  it('rejects invalid account type names and profile prefixes', () => {
+    const r = createAccountTypeRegistry()
+    expect(() =>
+      r.register({ type: 'Supplier', label: '供应商', profilePrefix: 'sup', fields: [] }),
+    ).toThrow(/invalid account type/i)
+    expect(() =>
+      r.register({ type: 'supplier_x', label: '供应商', profilePrefix: 'sup', fields: [] }),
+    ).toThrow(/invalid account type/i)
+    expect(() =>
+      r.register({ type: 'supplier', label: '供应商', profilePrefix: '', fields: [] }),
+    ).toThrow(/invalid profile prefix/i)
+    expect(() =>
+      r.register({ type: 'supplier', label: '供应商', profilePrefix: '-sup', fields: [] }),
+    ).toThrow(/invalid profile prefix/i)
+    expect(r.list().map((t) => t.type)).toEqual(['jst', 'store', 'procurement'])
+  })
 })

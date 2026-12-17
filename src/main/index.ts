@@ -35,11 +35,14 @@ app.whenReady().then(() => {
 
   workbenchApp = createWorkbenchApp({ dataDir, defaultProfileRoot })
   registerIpc(ipcMain, workbenchApp, {
-    openPath: (p) => shell.openPath(p).then(() => undefined),
+    openPath: async (p) => {
+      const error = await shell.openPath(p)
+      if (error) throw new Error(error)
+    },
     pickFile: async () => {
       const result = await dialog.showOpenDialog({
         properties: ['openFile'],
-        filters: [{ name: 'Excel', extensions: ['xlsx', 'xls'] }]
+        filters: [{ name: 'Excel', extensions: ['xlsx'] }]
       })
       return result.canceled || !result.filePaths[0] ? null : result.filePaths[0]
     }
