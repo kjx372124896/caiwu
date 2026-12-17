@@ -248,6 +248,59 @@ describe('workbench app', () => {
     expect(queryParseStatuses()).toEqual([])
   })
 
+  it('marks the raw file failed and keeps existing rows when a mapped column is missing from the header', async () => {
+    const app = openApp()
+    const jst = await app.accounts.create({ type: 'jst', name: '聚水潭主账号' })
+    const storeAccount = await app.accounts.create({ type: 'store', name: '联调店' })
+    app.records.createStore({
+      name: '联调店',
+      storeAccountId: storeAccount.id,
+      jstAccountId: jst.id
+    })
+    const orderFile = join(inputDir, 'orders.xlsx')
+    await writeWorkbook(orderFile, [
+      ['店铺', '订单编号', '付款时间', '实付金额'],
+      ['联调店', 'TB001', '2026-11-05 10:00:00', 123.45]
+    ])
+    const good = await app.imports.importJstFile({
+      filePath: orderFile,
+      kind: 'order',
+      period: '2026-11',
+      jstAccountId: jst.id,
+      mapping: MAPPING
+    })
+    expect(good.inserted).toBe(1)
+
+    await expect(
+      app.imports.importJstFile({
+        filePath: orderFile,
+        kind: 'order',
+        period: '2026-11',
+        jstAccountId: jst.id,
+        mapping: { ...MAPPING, orderNoColumn: '订单号' }
+      })
+    ).rejects.toThrow('列映射中的列不存在于表头：订单号')
+
+    expect(queryParseStatuses()).toEqual(['failed'])
+    const db = openDatabase(join(dataDir, 'data.db'))
+    try {
+      const rows = db.prepare('SELECT order_no FROM jst_orders').all() as unknown as { order_no: string }[]
+      expect(rows.map((row) => row.order_no)).toEqual(['TB001'])
+    } finally {
+      db.close()
+    }
+
+    const reimport = await app.imports.importJstFile({
+      filePath: orderFile,
+      kind: 'order',
+      period: '2026-11',
+      jstAccountId: jst.id,
+      mapping: MAPPING
+    })
+    expect(reimport.inserted).toBe(1)
+    expect(queryParseStatuses()).toEqual(['done'])
+  })
+
   it('marks the raw file failed when parsing throws and rethrows', async () => {
     const app = openApp()
     const jst = await app.accounts.create({ type: 'jst', name: '聚水潭主账号' })

@@ -65,20 +65,24 @@ describe('readSheetRows', () => {
   })
 
   it('converts date, boolean, formula and rich text cells', async () => {
+    // Excel serial 46329 = 2026-11-03; + 21.5/24 = wall clock 21:30:00.
+    const dateSerial = 46329 + 21.5 / 24
     await writeWorkbook((wb) => {
       const ws = wb.addWorksheet('订单')
       ws.addRow(['店铺', '时间', '启用', '公式', '富文本'])
       ws.addRow([
         '联调店',
-        new Date(2026, 10, 4, 9, 5, 6),
+        dateSerial,
         true,
         { formula: 'A2&"!"', result: '联调店!' },
         { richText: [{ text: '富' }, { text: '文本' }] },
       ])
+      ws.getCell('B2').numFmt = 'yyyy-mm-dd hh:mm:ss'
     })
 
+    // Must reflect the Excel wall-clock time independent of the machine timezone.
     expect(await readSheetRows(file)).toEqual([
-      { 店铺: '联调店', 时间: '2026-11-04 09:05:06', 启用: 'TRUE', 公式: '联调店!', 富文本: '富文本' },
+      { 店铺: '联调店', 时间: '2026-11-03 21:30:00', 启用: 'TRUE', 公式: '联调店!', 富文本: '富文本' },
     ])
   })
 })

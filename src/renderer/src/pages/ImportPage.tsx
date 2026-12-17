@@ -67,22 +67,36 @@ export default function ImportPage(): JSX.Element {
   const onImport = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     if (importing) return
+    const trimmedMapping = {
+      storeColumn: storeColumn.trim(),
+      orderNoColumn: orderNoColumn.trim(),
+      dateColumn: dateColumn.trim(),
+      amountColumn: amountColumn.trim(),
+      expenseColumn: expenseColumn.trim()
+    }
+    if (
+      !trimmedMapping.storeColumn ||
+      !trimmedMapping.orderNoColumn ||
+      !trimmedMapping.dateColumn ||
+      !trimmedMapping.amountColumn
+    ) {
+      setError('请填写所有必填的列映射（店铺列、订单号列、日期列、金额列）')
+      setResult(null)
+      return
+    }
     setImporting(true)
     setError(null)
     setResult(null)
     try {
-      const trimmedExpense = expenseColumn.trim()
+      const { expenseColumn: trimmedExpense, ...requiredMapping } = trimmedMapping
       const imported = await window.workbench.imports.importJstFile({
         filePath: filePath.trim(),
         kind,
         period: period.trim(),
         jstAccountId,
         mapping: {
-          storeColumn: storeColumn.trim(),
-          orderNoColumn: orderNoColumn.trim(),
-          dateColumn: dateColumn.trim(),
-          amountColumn: amountColumn.trim(),
-          ...(trimmedExpense ? { expenseColumn: trimmedExpense } : {})
+          ...requiredMapping,
+          ...(kind === 'order' && trimmedExpense ? { expenseColumn: trimmedExpense } : {})
         }
       })
       setResult({ inserted: imported.inserted, errors: imported.errors })

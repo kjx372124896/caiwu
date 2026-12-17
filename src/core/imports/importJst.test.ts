@@ -16,6 +16,7 @@ const row = (overrides: Record<string, string | number | Date | null> = {}) => (
   订单编号: 'TB001',
   付款时间: '2026/11/3 10:05:00',
   实付金额: '1,234.50',
+  运费: null,
   ...overrides,
 })
 
@@ -245,6 +246,49 @@ describe('importJstRecords', () => {
   it('throws when the raw file does not exist', () => {
     expect(() => importJstRecords(db, input({ rawFileId: 'missing', rows: [row()] }))).toThrow(/raw file/i)
     expect(listOrders(db)).toEqual([])
+  })
+
+  it('rejects a mapping whose column is missing from the header and keeps previously parsed rows', () => {
+    const rows = [row(), row({ 订单编号: 'TB002' })]
+    importJstRecords(db, input({ rows }))
+    expect(listOrders(db)).toHaveLength(2)
+    expect(parseStatus(db, 'rf-order-1')).toBe('done')
+
+    expect(() =>
+      importJstRecords(db, input({ rows, mapping: { ...mapping, dateColumn: '下单时间' } })),
+    ).toThrow('列映射中的列不存在于表头：下单时间')
+    expect(listOrders(db).map((o) => o.order_no)).toEqual(['TB001', 'TB002'])
+    expect(parseStatus(db, 'rf-order-1')).toBe('done')
+
+    // The optional expense column is validated too when it is provided and non-empty.
+    expect(() =>
+      importJstRecords(db, input({ rows, mapping: { ...mapping, expenseColumn: '运费险' } })),
+    ).toThrow('列映射中的列不存在于表头：运费险')
+    expect(listOrders(db).map((o) => o.order_no)).toEqual(['TB001', 'TB002'])
+    expect(parseStatus(db, 'rf-order-1')).toBe('done')
+  })
+
+  it('rejects empty required mapping fields before touching existing rows', () => {
+    importJstRecords(db, input({ rows: [row()] }))
+
+    expect(() =>
+      importJstRecords(
+        db,
+        input({ rows: [row({ 订单编号: 'TB999' })], mapping: { ...mapping, orderNoColumn: '   ' } }),
+      ),
+    ).toThrow('列映射必填项不能为空：订单号列')
+    expect(() =>
+      importJstRecords(db, input({ rows: [row()], mapping: { ...mapping, amountColumn: '' } })),
+    ).toThrow('列映射必填项不能为空：金额列')
+    expect(listOrders(db).map((o) => o.order_no)).toEqual(['TB001'])
+    expect(parseStatus(db, 'rf-order-1')).toBe('done')
+  })
+
+  it('rejects rows with no header keys', () => {
+    expect(() => importJstRecords(db, input({ rows: [] }))).toThrow(/表头为空/)
+    expect(() => importJstRecords(db, input({ rows: [{}] }))).toThrow(/表头为空/)
+    expect(listOrders(db)).toEqual([])
+    expect(parseStatus(db, 'rf-order-1')).toBe('pending')
   })
 
   it('re-importing the same rawFileId replaces its old rows without touching other files', () => {

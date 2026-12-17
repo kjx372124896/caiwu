@@ -4,11 +4,13 @@ export type CellValue = string | number | Date | null
 
 const pad2 = (n: number): string => String(n).padStart(2, '0')
 
-function formatLocalDateTime(date: Date): CellValue {
+// ExcelJS decodes date-formatted cells into a Date whose UTC components are the
+// Excel wall-clock time, so format with UTC getters to avoid local-timezone shifts.
+function formatDateTime(date: Date): CellValue {
   if (Number.isNaN(date.getTime())) return null
   return (
-    `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ` +
-    `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+    `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())} ` +
+    `${pad2(date.getUTCHours())}:${pad2(date.getUTCMinutes())}:${pad2(date.getUTCSeconds())}`
   )
 }
 
@@ -26,7 +28,7 @@ function cellToPrimitive(value: unknown): CellValue {
   if (typeof value === 'string') return normalizeText(value)
   if (typeof value === 'number') return value
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
-  if (value instanceof Date) return formatLocalDateTime(value)
+  if (value instanceof Date) return formatDateTime(value)
   if (isRecord(value)) {
     if (Array.isArray(value.richText)) {
       return normalizeText(
