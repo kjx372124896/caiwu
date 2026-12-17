@@ -113,11 +113,12 @@ describe('account service', () => {
     expect(svc.list()).toHaveLength(1)
   })
 
-  it('rethrows unexpected ego errors after cleaning up the profile dir', async () => {
+  it('rethrows unexpected ego errors after cleaning up the profile dir and row', async () => {
     const ego = fakeEgo(new Error('boom'))
     const svc = makeService(ego)
     await expect(svc.create({ type: 'jst', name: '聚水潭一号' })).rejects.toThrow('boom')
     expect(existsSync(join(root, 'jst-acct-abcdef'))).toBe(false)
+    expect(svc.list({ includeArchived: true })).toEqual([])
   })
 
   it('writes no row when the profile dir cannot be created', async () => {

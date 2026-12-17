@@ -108,10 +108,16 @@ export function createAccountService(
         }
         return get(id)
       } catch (err) {
+        // Best-effort cleanup of both sides so no half-created account remains.
         try {
           removeProfileDir(root, dir)
         } catch {
-          // Best-effort cleanup; the original error is more important.
+          // Keep the original error.
+        }
+        try {
+          db.prepare('DELETE FROM accounts WHERE id = ?').run(id)
+        } catch {
+          // Keep the original error.
         }
         throw err
       }
