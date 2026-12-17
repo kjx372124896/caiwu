@@ -12,6 +12,28 @@ const DISPOSITION_LABELS: Record<Disposition, string> = {
 
 const DISPOSITIONS: Disposition[] = ['handled', 'ignored', 'pending']
 
+const DETAIL_LABELS: Record<string, string> = {
+  storeId: '店铺ID',
+  storeName: '店铺',
+  orderCount: '订单数',
+  orderSalesCents: '订单销售额',
+  refundCount: '退款笔数',
+  refundCents: '退款金额',
+  expenseCents: '支出',
+  salesCents: '销售额',
+  netCents: '净额'
+}
+
+function detailColumnLabel(key: string): string {
+  return DETAIL_LABELS[key] ?? key
+}
+
+function formatDetailValue(key: string, value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return ''
+  if (key.endsWith('Cents') && typeof value === 'number') return `¥${formatCents(value)}`
+  return String(value)
+}
+
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
@@ -223,7 +245,7 @@ export default function ReconciliationPage(): JSX.Element {
                 <thead>
                   <tr>
                     {detailColumns.map((column) => (
-                      <th key={column}>{column}</th>
+                      <th key={column}>{detailColumnLabel(column)}</th>
                     ))}
                   </tr>
                 </thead>
@@ -231,7 +253,7 @@ export default function ReconciliationPage(): JSX.Element {
                   {result.details.map((row, index) => (
                     <tr key={index}>
                       {detailColumns.map((column) => (
-                        <td key={column}>{row[column] ?? ''}</td>
+                        <td key={column}>{formatDetailValue(column, row[column])}</td>
                       ))}
                     </tr>
                   ))}

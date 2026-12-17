@@ -10,7 +10,16 @@ const latestRun = {
   status: 'success' as const,
   startedAt: '2026-12-01T00:00:00.000Z',
   metrics: [{ storeId: 's1', key: 'sales_cents', label: '销售额', valueCents: 110000 }],
-  details: [],
+  details: [
+    {
+      storeId: 's1',
+      storeName: '联调店',
+      orderSalesCents: 110000,
+      expenseCents: 30000,
+      salesCents: 110000,
+      netCents: 80000
+    }
+  ],
   exceptions: [
     {
       id: 7,
@@ -55,8 +64,17 @@ describe('ReconciliationPage', () => {
 
     render(<ReconciliationPage />)
 
-    expect(await screen.findByText('¥1100.00')).toBeInTheDocument()
+    expect((await screen.findAllByText('¥1100.00')).length).toBeGreaterThan(0)
     expect(await screen.findByText('售后退款未找到对应订单：TB999')).toBeInTheDocument()
+
+    // Details table: Chinese headers and amounts formatted as yuan with two decimals.
+    expect(screen.getByRole('columnheader', { name: '净额' })).toBeInTheDocument()
+    expect(screen.getByRole('columnheader', { name: '店铺' })).toBeInTheDocument()
+    expect(screen.queryByText('netCents')).not.toBeInTheDocument()
+    expect(screen.queryByText('salesCents')).not.toBeInTheDocument()
+    expect(screen.getByText('¥800.00')).toBeInTheDocument()
+    expect(screen.getByText('¥300.00')).toBeInTheDocument()
+    expect(screen.queryByText('80000')).not.toBeInTheDocument()
 
     const periodInput = screen.getByLabelText('账期')
     await userEvent.clear(periodInput)
