@@ -1,0 +1,133 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { type Db, transaction } from '../db/database'
+
+export interface RawFile {
+  id: string
+  path: string
+  sha256: string
+  source: string
+  period: string
+  ownerType: 'account' | 'store'
+  ownerId: string
+  batchId: string
+  isCurrent: boolean
+  parseStatus: 'pending' | 'done' | 'failed'
+  importedAt: string
+}
+
+export interface ImportRawFileInput {
+  sourceFile: string
+  rawRoot: string
+  source: 'jst_order' | 'jst_refund'
+  period: string
+  ownerType: 'account' | 'store'
+  ownerId: string
+}
+
+const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
+const SOURCES = new Set(['jst_order', 'jst_refund'])
+const OWNER_TYPES = new Set(['account', 'store'])
+
+const COLUMNS =
+  'id, path, sha256, source, period, owner_type, owner_id, batch_id, is_current, parse_status, imported_at'
+
+interface RawFileRow {
+  id: string
+  path: string
+  sha256: string
+  source: string
+  period: string
+  owner_type: string
+  owner_id: string
+  batch_id: string
+  is_current: number
+  parse_status: string
+  imported_at: string
+}
+
+function mapRow(row: RawFileRow): RawFile {
+  return {
+    id: row.id,
+    path: row.path,
+    sha256: row.sha256,
+    source: row.source,
+    period: row.period,
+    ownerType: row.owner_type as RawFile['ownerType'],
+    ownerId: row.owner_id,
+    batchId: row.batch_id,
+    isCurrent: Number(row.is_current) === 1,
+    parseStatus: row.parse_status as RawFile['parseStatus'],
+    importedAt: row.imported_at,
+  }
+}
+
+export function importRawFile(
+  db: Db,
+  input: ImportRawFileInput,
+  deps?: { now?: () => Date; newId?: () => string },
+): RawFile {
+  if (!PERIOD_RE.test(input.period)) {
+    throw new Error(`Invalid period "${input.period}": expected YYYY-MM`)
+  }
+  if (!input.sourceFile) throw new Error('sourceFile is required')
+  if (!input.ownerId) throw new Error('ownerId is required')
+  if (!SOURCES.has(input.source)) throw new Error(`Invalid source "${input.source}"`)
+  if (!OWNER_TYPES.has(input.ownerType)) throw new Error(`Invalid ownerType "${input.ownerType}"`)
+
+  const bytes = readFileSync(input.sourceFile)
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+
+  const existing = db
+    .prepare(
+      `SELECT ${COLUMNS} FROM raw_files
+       WHERE source = ? AND period = ? AND owner_type = ? AND owner_id = ? AND sha256 = ?`,
+    )
+    .get(input.source, input.period, input.ownerType, input.ownerId, sha256) as RawFileRow | undefined
+  if (existing) return mapRow(existing)
+
+  const now = deps?.now?.() ?? new Date()
+  const nowMs = now.getTime()
+  const nowIso = now.toISOString()
+  const newId = deps?.newId ?? randomUUID
+
+  const destDir = join(input.rawRoot, input.period, input.source, `${input.ownerType}-${input.ownerId}`)
+  const dest = join(destDir, `${nowMs}-${basename(input.sourceFile)}`)
+  mkdirSync(destDir, { recursive: true })
+  copyFileSync(input.sourceFile, dest)
+
+  let id: string
+  try {
+    id = transaction(db, () => {
+      db.prepare(
+        `UPDATE raw_files SET is_current = 0
+         WHERE source = ? AND period = ? AND owner_type = ? AND owner_id = ? AND is_current = 1`,
+      ).run(input.source, input.period, input.ownerType, input.ownerId)
+      const rowId = newId()
+      const batchId = newId()
+      db.prepare(
+        `INSERT INTO raw_files
+           (id, path, sha256, source, period, owner_type, owner_id, batch_id, is_current, parse_status, imported_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending', ?)`,
+      ).run(
+        rowId,
+        dest,
+        sha256,
+        input.source,
+        input.period,
+        input.ownerType,
+        input.ownerId,
+        batchId,
+        nowIso,
+      )
+      return rowId
+    })
+  } catch (err) {
+    rmSync(dest, { force: true })
+    throw err
+  }
+
+  const inserted = db.prepare(`SELECT ${COLUMNS} FROM raw_files WHERE id = ?`).get(id) as unknown as RawFileRow
+  return mapRow(inserted)
+}
