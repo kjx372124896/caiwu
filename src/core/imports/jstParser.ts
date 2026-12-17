@@ -93,6 +93,15 @@ export function parseJstRows(rows: Record<string, CellValue>[], mapping: JstColu
   rows.forEach((row, index) => {
     const rowNumber = index + 2
 
+    const mappedColumns = [
+      mapping.storeColumn,
+      mapping.orderNoColumn,
+      mapping.dateColumn,
+      mapping.amountColumn,
+      ...(mapping.expenseColumn ? [mapping.expenseColumn] : []),
+    ]
+    if (mappedColumns.every((column) => isBlank(row[column]))) return
+
     const storeName = toTrimmedString(row[mapping.storeColumn])
     if (!storeName) {
       errors.push({ rowNumber, message: `missing store name in column "${mapping.storeColumn}"` })

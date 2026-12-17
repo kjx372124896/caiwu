@@ -193,6 +193,19 @@ describe('importJstRecords', () => {
     expect(parseStatus(db, 'rf-order-1')).toBe('done')
   })
 
+  it('skips blank rows without errors and reports later rows at their true Excel row number', () => {
+    const blank = { 店铺: null, 订单编号: null, 付款时间: null, 实付金额: null, 运费: null }
+    const rows = [row(), blank, row({ 店铺: '不存在店', 订单编号: 'X1' })]
+
+    const result = importJstRecords(db, input({ rows }))
+
+    expect(result.inserted).toBe(1)
+    expect(result.errors).toHaveLength(1)
+    expect(result.errors[0].rowNumber).toBe(4)
+    expect(result.errors[0].message).toContain('不存在店')
+    expect(listOrders(db).map((o) => o.order_no)).toEqual(['TB001'])
+  })
+
   it('imports refund rows into jst_refunds', () => {
     const rows = [row({ 订单编号: 'RF001', 付款时间: '2026-11-05', 实付金额: '8.80', 运费: '1.00' })]
 

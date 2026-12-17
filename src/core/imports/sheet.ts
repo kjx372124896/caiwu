@@ -16,20 +16,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+function normalizeText(value: string): CellValue {
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
 function cellToPrimitive(value: unknown): CellValue {
   if (value === null || value === undefined) return null
-  if (typeof value === 'string') return value.trim()
+  if (typeof value === 'string') return normalizeText(value)
   if (typeof value === 'number') return value
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
   if (value instanceof Date) return formatLocalDateTime(value)
   if (isRecord(value)) {
     if (Array.isArray(value.richText)) {
-      return value.richText
-        .map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
-        .join('')
-        .trim()
+      return normalizeText(
+        value.richText
+          .map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
+          .join(''),
+      )
     }
-    if (typeof value.text === 'string') return value.text.trim()
+    if (typeof value.text === 'string') return normalizeText(value.text)
     if ('result' in value || 'formula' in value) return cellToPrimitive(value.result)
     if ('error' in value) return String(value.error)
     return String(value)
@@ -58,17 +64,16 @@ export async function readSheetRows(filePath: string, sheetName?: string): Promi
     if (header) columns.push({ index: c, header })
   }
 
+  // Keep one record per worksheet row (including blank rows) so that
+  // consumers can rely on row index + 2 being the true Excel row number.
   const rows: Record<string, CellValue>[] = []
   for (let r = 2; r <= worksheet.rowCount; r++) {
     const row = worksheet.getRow(r)
     const record: Record<string, CellValue> = {}
-    let hasValue = false
     for (const column of columns) {
-      const value = cellToPrimitive(row.getCell(column.index).value)
-      record[column.header] = value
-      if (value !== null && value !== '') hasValue = true
+      record[column.header] = cellToPrimitive(row.getCell(column.index).value)
     }
-    if (hasValue) rows.push(record)
+    rows.push(record)
   }
   return rows
 }

@@ -48,7 +48,7 @@ describe('readSheetRows', () => {
     await expect(readSheetRows(file, '不存在')).rejects.toThrow(/sheet/i)
   })
 
-  it('trims headers and strings, skips empty header columns and skips blank rows', async () => {
+  it('trims headers and strings, skips empty header columns and keeps blank rows as null-filled records', async () => {
     await writeWorkbook((wb) => {
       const ws = wb.addWorksheet('订单')
       ws.addRow([' 店铺 ', '订单编号', '', '  备注  '])
@@ -59,6 +59,7 @@ describe('readSheetRows', () => {
 
     expect(await readSheetRows(file)).toEqual([
       { 店铺: '联调店', 订单编号: 'TB001', 备注: 'hello' },
+      { 店铺: null, 订单编号: null, 备注: null },
       { 店铺: '联调店', 订单编号: 'TB002', 备注: null },
     ])
   })
