@@ -1,0 +1,211 @@
+:root {
+  color-scheme: light;
+  font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+  font-size: 14px;
+  color: #1f2328;
+  background: #f5f6f8;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 12px 24px;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e5e9;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.app-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.tab {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #57606a;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.tab:hover {
+  background: #f0f2f4;
+}
+
+.tab.active {
+  background: #e8f0fe;
+  color: #1a56db;
+  font-weight: 600;
+}
+
+.app-main {
+  flex: 1;
+  padding: 20px 24px;
+}
+
+.accounts-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 960px;
+}
+
+.env-root {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: #ffffff;
+  border: 1px solid #e2e5e9;
+  border-radius: 8px;
+}
+
+.env-root-label {
+  color: #57606a;
+}
+
+.env-root-path {
+  font-family: Consolas, 'Courier New', monospace;
+  color: #1f2328;
+}
+
+.account-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 14px;
+  background: #ffffff;
+  border: 1px solid #e2e5e9;
+  border-radius: 8px;
+}
+
+.account-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: #57606a;
+  font-size: 13px;
+}
+
+.account-form select,
+.account-form input {
+  padding: 6px 10px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  font-size: 14px;
+  color: #1f2328;
+  background: #ffffff;
+}
+
+.account-form button,
+.account-row button {
+  padding: 7px 16px;
+  border: none;
+  border-radius: 6px;
+  background: #1a56db;
+  color: #ffffff;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.account-form button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.account-group {
+  background: #ffffff;
+  border: 1px solid #e2e5e9;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+
+.account-group h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.account-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid #eef0f2;
+}
+
+.account-row:first-child {
+  border-top: none;
+}
+
+.account-name {
+  font-weight: 600;
+  min-width: 120px;
+}
+
+.account-dir {
+  flex: 1;
+  font-family: Consolas, 'Courier New', monospace;
+  color: #57606a;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-status {
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  background: #f0f2f4;
+  color: #57606a;
+}
+
+.status-ready {
+  background: #e6f4ea;
+  color: #1e7e34;
+}
+
+.status-expired {
+  background: #fdecea;
+  color: #c5221f;
+}
+
+.error-banner {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #fdecea;
+  color: #c5221f;
+}
+
+.empty-hint {
+  color: #57606a;
+}
