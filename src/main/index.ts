@@ -1,5 +1,9 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
+import { createWorkbenchApp, type WorkbenchApp } from '../core/app'
+import { registerIpc } from './ipc'
+
+let workbenchApp: WorkbenchApp | null = null
 
 function createWindow(): void {
   const window = new BrowserWindow({
@@ -21,11 +25,36 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  const dataDir = app.getPath('userData')
+  const defaultProfileRoot = join(
+    process.env.LOCALAPPDATA ?? app.getPath('appData'),
+    'Citro Labs',
+    'ego lite',
+    'User Data'
+  )
+
+  workbenchApp = createWorkbenchApp({ dataDir, defaultProfileRoot })
+  registerIpc(ipcMain, workbenchApp, {
+    openPath: (p) => shell.openPath(p).then(() => undefined),
+    pickFile: async () => {
+      const result = await dialog.showOpenDialog({
+        properties: ['openFile'],
+        filters: [{ name: 'Excel', extensions: ['xlsx', 'xls'] }]
+      })
+      return result.canceled || !result.filePaths[0] ? null : result.filePaths[0]
+    }
+  })
+
   createWindow()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+app.on('will-quit', () => {
+  workbenchApp?.close()
+  workbenchApp = null
 })
 
 app.on('window-all-closed', () => {
