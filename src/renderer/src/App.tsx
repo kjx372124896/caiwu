@@ -1,6 +1,9 @@
 import { useState, type JSX } from 'react'
 import { APP_INFO } from '../../core/info'
 import AccountsPage from './pages/AccountsPage'
+import ImportPage from './pages/ImportPage'
+import ReconciliationPage from './pages/ReconciliationPage'
+import RecordsPage from './pages/RecordsPage'
 
 const TABS = [
   { id: 'accounts', label: '账号与环境' },
@@ -33,7 +36,10 @@ export function App(): JSX.Element {
         </nav>
       </header>
       <main className="app-main">
-        {activeTab === 'accounts' ? <AccountsPage /> : <div>开发中</div>}
+        {activeTab === 'accounts' && <AccountsPage />}
+        {activeTab === 'records' && <RecordsPage />}
+        {activeTab === 'imports' && <ImportPage />}
+        {activeTab === 'reconciliations' && <ReconciliationPage />}
       </main>
     </div>
   )
