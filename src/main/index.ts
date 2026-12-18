@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
 import { createWorkbenchApp, type WorkbenchApp } from '../core/app'
 import { registerIpc } from './ipc'
@@ -38,13 +38,6 @@ app.whenReady().then(() => {
     openPath: async (p) => {
       const error = await shell.openPath(p)
       if (error) throw new Error(error)
-    },
-    pickFile: async () => {
-      const result = await dialog.showOpenDialog({
-        properties: ['openFile'],
-        filters: [{ name: 'Excel', extensions: ['xlsx'] }]
-      })
-      return result.canceled || !result.filePaths[0] ? null : result.filePaths[0]
     }
   })
 
