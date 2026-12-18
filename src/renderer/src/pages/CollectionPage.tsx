@@ -74,6 +74,27 @@ function buildDraft(
   }
 }
 
+function canonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalValue)
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(record).sort()) out[key] = canonicalValue(record[key])
+    return out
+  }
+  return value
+}
+
+function bindingSignature(binding: CollectionBinding | undefined): string {
+  if (!binding) return ''
+  return JSON.stringify({
+    categoryId: binding.categoryId,
+    accountIds: binding.accountIds,
+    params: canonicalValue(binding.params),
+    enabled: binding.enabled,
+  })
+}
+
 function ItemCard(props: {
   item: CollectionItemInfo
   binding: CollectionBinding | undefined
@@ -82,13 +103,20 @@ function ItemCard(props: {
   onSave: (itemId: string, draft: ItemDraft) => Promise<void>
 }): JSX.Element {
   const { item, binding, categories, accounts, onSave } = props
+  const signature = bindingSignature(binding)
+  const syncedSignatureRef = useRef(signature)
   const [draft, setDraft] = useState<ItemDraft>(() => buildDraft(item, binding, categories))
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
+    // Re-sync only when this item's persisted binding content changes; reloading
+    // all bindings after another card saves must keep this card's unsaved edits.
+    if (syncedSignatureRef.current === signature) return
+    syncedSignatureRef.current = signature
     setDraft(buildDraft(item, binding, categories))
-  }, [item, binding, categories])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature])
 
   const categoryAccounts = draft.categoryId
     ? accounts.filter((account) => account.categoryId === draft.categoryId)

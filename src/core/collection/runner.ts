@@ -850,6 +850,7 @@ export function createCollectionRunner(
           raw_file_ids_json, row_counts_json, parse_errors_json, started_at, finished_at)
        VALUES (?, ?, ?, ?, ?, 'queued', '', '', '[]', '{}', '[]', NULL, NULL)`,
     ).run(newRunId, old.batch_id, item.id, account.id, account.name)
+    db.prepare('UPDATE collection_batches SET finished_at = NULL WHERE id = ?').run(old.batch_id)
 
     const entry: QueueEntry = { runId: newRunId, item, account, params }
     startTask(async () => {

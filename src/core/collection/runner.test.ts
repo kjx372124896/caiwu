@@ -429,6 +429,56 @@ describe('collection runner', () => {
     })
   })
 
+  it('retryRun on a finished batch clears finishedAt while the retry runs and restores it when done', async () => {
+    const h = createHarness()
+    h.registry.register(makeDemoItem())
+    h.addCategory('cat1')
+    h.addAccount('a1', 'cat1', '账号A')
+    let attempt = 0
+    let releaseRetry!: () => void
+    const retryGate = new Promise<void>((resolve) => {
+      releaseRetry = resolve
+    })
+    let markRetryStarted!: () => void
+    const retryStarted = new Promise<void>((resolve) => {
+      markRetryStarted = resolve
+    })
+    const runner = h.runner(async (_item, ctx) => {
+      attempt++
+      if (attempt === 1) return { status: 'failed', message: '首次失败', downloads: [] }
+      markRetryStarted()
+      await retryGate
+      return writeReport(ctx, 'retry-bytes')
+    })
+    runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
+    const { batchId } = await runner.run({ period: '2026-11' })
+    await runner.whenIdle()
+
+    const finished = runner.getBatch(batchId)
+    expect(finished.finishedAt).not.toBeNull()
+    const failedRun = finished.runs[0]
+    expect(failedRun.status).toBe('failed')
+
+    const { runId } = await runner.retryRun(failedRun.id)
+    await retryStarted
+
+    const mid = runner.getBatch(batchId)
+    const midStatus = mid.runs.find((r) => r.id === runId)?.status
+
+    releaseRetry()
+    await runner.whenIdle()
+
+    expect(mid.finishedAt).toBeNull()
+    expect(midStatus).toBe('running')
+    const done = runner.getBatch(batchId)
+    expect(done.finishedAt).not.toBeNull()
+    expect(done.runs.find((r) => r.id === runId)).toMatchObject({
+      id: runId,
+      status: 'success',
+      rowCounts: { demo: 1 },
+    })
+  })
+
   it('rejects missing and escaping downloads before importing anything (Ruling E)', async () => {
     // Missing file (a valid download precedes it; nothing may be ingested).
     {

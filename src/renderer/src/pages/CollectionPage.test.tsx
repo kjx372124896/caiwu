@@ -120,6 +120,33 @@ const FINISHED_BATCH: CollectionBatch = {
   })),
 }
 
+const RETRY_RUNNING_BATCH: CollectionBatch = {
+  id: 'b1',
+  period: '2026-11',
+  startedAt: '2026-12-18T10:00:00.000Z',
+  finishedAt: null,
+  runs: [
+    ...FINISHED_BATCH.runs,
+    makeRun({
+      id: 'r-new',
+      accountId: 'acc3',
+      accountName: '聚水潭三号',
+      status: 'running',
+      startedAt: '2026-12-18T10:03:00.000Z',
+    }),
+  ],
+}
+
+const RETRY_FINISHED_BATCH: CollectionBatch = {
+  ...RETRY_RUNNING_BATCH,
+  finishedAt: '2026-12-18T10:04:00.000Z',
+  runs: RETRY_RUNNING_BATCH.runs.map((run) =>
+    run.id === 'r-new'
+      ? { ...run, status: 'success' as const, finishedAt: '2026-12-18T10:04:00.000Z' }
+      : run,
+  ),
+}
+
 const BATCH_SUMMARIES: CollectionBatchSummary[] = [
   {
     id: 'b1',
@@ -249,6 +276,96 @@ describe('CollectionPage', () => {
     )
   })
 
+  it('keeps unsaved edits on other cards when one card is saved', async () => {
+    const storeAccount: Account = {
+      ...ACCOUNTS[0],
+      id: 'acc-store',
+      categoryId: 'cat-store',
+      name: '店铺一号',
+      profileDirName: 'store-acct-222222',
+    }
+    const secondItem: CollectionItemInfo = {
+      id: 'store-expenses',
+      name: '店铺-费用明细',
+      description: '采费用',
+      categoryHint: '店铺',
+      paramFields: [{ key: 'storeColumn', label: '店铺列', kind: 'text', default: '店铺' }],
+      datasets: [],
+    }
+    const api = stubWorkbench()
+    api.collection.items.mockResolvedValue([ITEMS[0], secondItem])
+    api.accounts.list.mockResolvedValue([...ACCOUNTS, storeAccount])
+    const initialBindings: CollectionBinding[] = [
+      {
+        itemId: 'jst-orders',
+        categoryId: 'cat-jst',
+        accountIds: [],
+        params: { storeColumn: '店铺', includeRefunds: true },
+        enabled: true,
+      },
+      {
+        itemId: 'store-expenses',
+        categoryId: 'cat-store',
+        accountIds: [],
+        params: { storeColumn: '店铺' },
+        enabled: true,
+      },
+    ]
+    let stored: CollectionBinding[] = initialBindings
+    api.collection.bindings.mockImplementation(async () =>
+      stored.map((binding) => ({
+        ...binding,
+        accountIds: [...binding.accountIds],
+        params: { ...binding.params },
+      })),
+    )
+    api.collection.saveBinding.mockImplementation(
+      async (
+        itemId: string,
+        input: {
+          categoryId: string | null
+          accountIds: string[]
+          params: Record<string, unknown>
+          enabled: boolean
+        },
+      ): Promise<CollectionBinding> => {
+        const saved: CollectionBinding = { itemId, ...input }
+        stored = [...stored.filter((binding) => binding.itemId !== itemId), saved]
+        return saved
+      },
+    )
+    const user = userEvent.setup()
+    render(<CollectionPage />)
+
+    const card1 = await screen.findByRole('article', { name: '聚水潭-订单明细' })
+    const card2 = screen.getByRole('article', { name: '店铺-费用明细' })
+    const storeInput = within(card2).getByLabelText('店铺列')
+    await user.clear(storeInput)
+    await user.type(storeInput, '店铺B')
+    await user.click(within(card2).getByRole('checkbox', { name: '店铺一号' }))
+    expect(within(card2).getByLabelText('店铺列')).toHaveValue('店铺B')
+    expect(within(card2).getByRole('checkbox', { name: '店铺一号' })).toBeChecked()
+
+    await user.click(within(card1).getByRole('checkbox', { name: '聚水潭一号' }))
+    await user.click(within(card1).getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(api.collection.saveBinding).toHaveBeenCalledWith('jst-orders', {
+        categoryId: 'cat-jst',
+        accountIds: ['acc1'],
+        params: { storeColumn: '店铺', includeRefunds: true },
+        enabled: true,
+      }),
+    )
+    expect(await within(card1).findByText('已保存')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(api.collection.bindings.mock.calls.length).toBeGreaterThanOrEqual(2),
+    )
+
+    expect(within(card2).getByLabelText('店铺列')).toHaveValue('店铺B')
+    expect(within(card2).getByRole('checkbox', { name: '店铺一号' })).toBeChecked()
+    expect(within(card2).queryByRole('checkbox', { name: '聚水潭一号' })).not.toBeInTheDocument()
+  })
+
   it('leaves category unbound when the hint matches no category', async () => {
     const api = stubWorkbench()
     api.collection.items.mockResolvedValue([
@@ -361,6 +478,50 @@ describe('CollectionPage', () => {
     })
     await flush()
     expect(api.collection.getBatch).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries a failed run on a finished batch and resumes polling until it finishes again', async () => {
+    vi.useFakeTimers()
+    const api = stubWorkbench()
+    api.collection.getBatch
+      .mockResolvedValueOnce(FINISHED_BATCH)
+      .mockResolvedValueOnce(RETRY_RUNNING_BATCH)
+      .mockResolvedValue(RETRY_FINISHED_BATCH)
+    render(<CollectionPage />)
+    await flush()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '一键采集' }))
+    })
+    await flush()
+
+    expect(api.collection.getBatch).toHaveBeenCalledTimes(1)
+    const results = screen.getByRole('region', { name: '运行结果' })
+    expect(within(results).getByText('批次已完成')).toBeInTheDocument()
+
+    const failedRow = within(results).getByText('聚水潭三号').closest('tr')!
+    await act(async () => {
+      fireEvent.click(within(failedRow).getByRole('button', { name: '重试' }))
+    })
+    await flush()
+
+    expect(api.collection.retryRun).toHaveBeenCalledWith('r3')
+    expect(api.collection.getBatch).toHaveBeenCalledTimes(2)
+    expect(within(results).queryByText('批次已完成')).not.toBeInTheDocument()
+    expect(within(results).getByText('批次进行中')).toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    await flush()
+    expect(api.collection.getBatch).toHaveBeenCalledTimes(3)
+    expect(within(results).getByText('批次已完成')).toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000)
+    })
+    await flush()
+    expect(api.collection.getBatch).toHaveBeenCalledTimes(3)
   })
 
   it('lists history batches on mount and loads a batch when clicked', async () => {
