@@ -24,6 +24,8 @@ npm run dev
 
 > 若 `npm install` 后未下载 Electron 二进制（`node_modules/electron/dist` 不存在），`npm run dev` 会报
 > `Error: Electron uninstall`。此时执行 `node node_modules/electron/install.js` 补下载 Electron 后再启动。
+> 若直连 GitHub 下载超时，可指定国内镜像：
+> `$env:ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/"`（PowerShell）后再执行 `node node_modules/electron/install.js`。
 
 | 命令 | 作用 |
 | --- | --- |
