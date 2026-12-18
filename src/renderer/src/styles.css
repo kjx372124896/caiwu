@@ -739,8 +739,40 @@ body {
   flex: 1;
 }
 
-.item-row .link-button {
+.field-label-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-left: auto;
+}
+
+.field-label-form label {
+  color: #57606a;
+  font-size: 12px;
+}
+
+.field-label-form input {
+  width: 140px;
+  padding: 4px 8px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #1f2328;
+  background: #ffffff;
+}
+
+.field-label-form button {
+  padding: 4px 10px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1a56db;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.field-label-form button:hover {
+  background: #f0f2f4;
 }
 
 .link-button {

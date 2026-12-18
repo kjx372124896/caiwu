@@ -26,6 +26,43 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+function FieldRow(props: {
+  field: CategoryField
+  onSaveLabel: (field: CategoryField, label: string) => void
+  onRemove: (field: CategoryField) => void
+}): JSX.Element {
+  const { field, onSaveLabel, onRemove } = props
+  const [label, setLabel] = useState(field.label)
+
+  useEffect(() => {
+    setLabel(field.label)
+  }, [field.label])
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    onSaveLabel(field, label)
+  }
+
+  return (
+    <li className="item-row">
+      <span className="item-name">{field.label}</span>
+      <code className="item-key">{field.key}</code>
+      <form className="field-label-form" aria-label="修改字段标签" onSubmit={handleSubmit}>
+        <label htmlFor={`field-label-${field.id}`}>标签</label>
+        <input
+          id={`field-label-${field.id}`}
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+        />
+        <button type="submit">保存</button>
+      </form>
+      <button type="button" className="link-button" onClick={() => onRemove(field)}>
+        删除字段
+      </button>
+    </li>
+  )
+}
+
 export default function AccountsPage(): JSX.Element {
   const [categories, setCategories] = useState<Category[]>([])
   const [fieldsByCategory, setFieldsByCategory] = useState<Record<string, CategoryField[]>>({})
@@ -248,6 +285,18 @@ export default function AccountsPage(): JSX.Element {
     })
   }
 
+  const handleUpdateFieldLabel = async (field: CategoryField, rawLabel: string): Promise<void> => {
+    const label = rawLabel.trim()
+    if (!label) {
+      setError('字段标签不能为空')
+      return
+    }
+    await runAction(async () => {
+      await window.workbench.categoryFields.update(field.id, { label })
+      await fetchAll()
+    })
+  }
+
   const handleCreateRelation = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     if (!selectedCategory) return
@@ -436,17 +485,12 @@ export default function AccountsPage(): JSX.Element {
                   <h4>字段</h4>
                   <ul className="item-list">
                     {selectedFields.map((field) => (
-                      <li key={field.id} className="item-row">
-                        <span className="item-name">{field.label}</span>
-                        <code className="item-key">{field.key}</code>
-                        <button
-                          type="button"
-                          className="link-button"
-                          onClick={() => void handleRemoveField(field)}
-                        >
-                          删除字段
-                        </button>
-                      </li>
+                      <FieldRow
+                        key={field.id}
+                        field={field}
+                        onSaveLabel={(target, label) => void handleUpdateFieldLabel(target, label)}
+                        onRemove={(target) => void handleRemoveField(target)}
+                      />
                     ))}
                   </ul>
                   {selectedFields.length === 0 && <p className="empty-hint">暂无字段</p>}

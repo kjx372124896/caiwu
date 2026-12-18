@@ -419,6 +419,45 @@ describe('AccountsPage', () => {
     )
   })
 
+  it('updates a field label inline and reloads data', async () => {
+    const api = stubWorkbench()
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+
+    await user.click(await screen.findByRole('button', { name: '聚水潭' }))
+    const fieldRow = (await screen.findByText('备注')).closest('li')!
+    const labelInput = within(fieldRow).getByLabelText('标签')
+    expect(labelInput).toHaveValue('备注')
+    await user.clear(labelInput)
+    await user.type(labelInput, '账号备注')
+    const listCallsBefore = api.categoryFields.listByCategory.mock.calls.length
+    await user.click(within(fieldRow).getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(api.categoryFields.update).toHaveBeenCalledWith('f1', { label: '账号备注' }),
+    )
+    await waitFor(() =>
+      expect(api.categoryFields.listByCategory.mock.calls.length).toBeGreaterThan(listCallsBefore),
+    )
+  })
+
+  it('shows an error banner when updating a field label is rejected', async () => {
+    const api = stubWorkbench()
+    api.categoryFields.update.mockRejectedValue(new Error('字段标签不能为空'))
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+
+    await user.click(await screen.findByRole('button', { name: '聚水潭' }))
+    const fieldRow = (await screen.findByText('备注')).closest('li')!
+    const labelInput = within(fieldRow).getByLabelText('标签')
+    await user.clear(labelInput)
+    await user.type(labelInput, '新标签')
+    await user.click(within(fieldRow).getByRole('button', { name: '保存' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('字段标签不能为空')
+  })
+
   it('removes fields, relations and categories after confirmation', async () => {
     const api = stubWorkbench()
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
