@@ -1,7 +1,10 @@
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { type Db, migrate, openDatabase } from '../db/database'
 import {
   createDatasetRegistry,
+  getRawFilePath,
   listRawFiles,
   queryDataset,
   type DatasetDef,
@@ -386,5 +389,35 @@ describe('listRawFiles', () => {
     // Blank filter values are treated as not provided.
     expect(listRawFiles(db, { period: '', source: '' })).toHaveLength(4)
     expect(listRawFiles(db, {})).toHaveLength(4)
+  })
+})
+
+describe('getRawFilePath', () => {
+  let db: Db
+  const rawRoot = join(tmpdir(), 'wb-raw-root')
+
+  beforeEach(() => {
+    db = openDatabase(':memory:')
+    migrate(db)
+    seedRawFile(db, { id: 'r1', path: join(rawRoot, '2026-11', 'r1.xlsx') })
+    seedRawFile(db, { id: 'r2', path: join(rawRoot, '..', 'evil.xlsx') })
+    seedRawFile(db, { id: 'r3', path: `${rawRoot}-sibling/x.xlsx` })
+  })
+
+  afterEach(() => {
+    db.close()
+  })
+
+  it('returns the resolved path for a raw file inside rawRoot', () => {
+    expect(getRawFilePath(db, rawRoot, 'r1')).toBe(resolve(join(rawRoot, '2026-11', 'r1.xlsx')))
+  })
+
+  it('rejects unknown raw file ids', () => {
+    expect(() => getRawFilePath(db, rawRoot, 'missing')).toThrow('原始文件不存在：missing')
+  })
+
+  it('rejects paths that escape rawRoot or share only a prefix with it', () => {
+    expect(() => getRawFilePath(db, rawRoot, 'r2')).toThrow('原始文件路径超出数据目录')
+    expect(() => getRawFilePath(db, rawRoot, 'r3')).toThrow('原始文件路径超出数据目录')
   })
 })

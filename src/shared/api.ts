@@ -46,6 +46,7 @@ export interface WorkbenchApi {
   relations: {
     list(): Promise<CategoryRelation[]>
     create(input: Parameters<CategoryService['relations']['create']>[0]): Promise<CategoryRelation>
+    update(id: string, input: Parameters<CategoryService['relations']['update']>[1]): Promise<void>
     remove(id: string): Promise<void>
   }
   accounts: {
@@ -75,6 +76,7 @@ export interface WorkbenchApi {
     datasets(): Promise<DatasetDef[]>
     queryDataset(input: { datasetId: string } & DatasetQueryInput): Promise<DatasetQueryResult>
     listRawFiles(filter?: { period?: string; source?: string }): Promise<RawFileInfo[]>
+    revealRawFile(id: string): Promise<void>
   }
   statistics: {
     items(): Promise<StatItemInfo[]>

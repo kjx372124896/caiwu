@@ -113,19 +113,19 @@ export function importRawFile(
   const nowIso = now.toISOString()
   const newId = deps?.newId ?? randomUUID
 
+  // Generate the row id up front so the dest name is unique within one millisecond.
+  const rowId = newId()
   const destDir = join(input.rawRoot, input.period, input.source, `${input.ownerType}-${input.ownerId}`)
-  const dest = join(destDir, `${nowMs}-${basename(input.sourceFile)}`)
+  const dest = join(destDir, `${nowMs}-${rowId.slice(0, 8)}-${basename(input.sourceFile)}`)
   mkdirSync(destDir, { recursive: true })
   copyFileSync(input.sourceFile, dest)
 
-  let id: string
   try {
-    id = transaction(db, () => {
+    transaction(db, () => {
       db.prepare(
         `UPDATE raw_files SET is_current = 0
          WHERE source = ? AND period = ? AND owner_type = ? AND owner_id = ? AND is_current = 1`,
       ).run(input.source, input.period, input.ownerType, input.ownerId)
-      const rowId = newId()
       const batchId = newId()
       db.prepare(
         `INSERT INTO raw_files
@@ -149,6 +149,6 @@ export function importRawFile(
     throw err
   }
 
-  const inserted = db.prepare(`SELECT ${COLUMNS} FROM raw_files WHERE id = ?`).get(id) as unknown as RawFileRow
+  const inserted = db.prepare(`SELECT ${COLUMNS} FROM raw_files WHERE id = ?`).get(rowId) as unknown as RawFileRow
   return mapRow(inserted)
 }

@@ -32,6 +32,7 @@ import type {
 } from './collection/types'
 import {
   createDatasetRegistry,
+  getRawFilePath,
   listRawFiles,
   queryDataset as runDatasetQuery,
   type DatasetDef,
@@ -80,6 +81,10 @@ export interface WorkbenchApp {
   relations: {
     list(): CategoryRelation[]
     create(input: Parameters<CategoryService['relations']['create']>[0]): CategoryRelation
+    update(
+      id: string,
+      input: Parameters<CategoryService['relations']['update']>[1],
+    ): void
     remove(id: string): void
   }
   accounts: {
@@ -111,6 +116,8 @@ export interface WorkbenchApp {
     datasets(): DatasetDef[]
     queryDataset(input: { datasetId: string } & DatasetQueryInput): DatasetQueryResult
     listRawFiles(filter?: { period?: string; source?: string }): RawFileInfo[]
+    /** Returns the validated absolute path of a raw file on disk (Electron-free). */
+    revealRawFile(id: string): string
   }
   statistics: {
     items(): StatItemInfo[]
@@ -214,7 +221,20 @@ export function createWorkbenchApp(options: {
       const stores = accounts
         .list({ categoryId: binding.storeCategoryId })
         .map((account) => ({ id: account.id, name: account.name }))
-      const params = item.paramsSchema.parse(binding.params)
+      let params: unknown
+      try {
+        params = item.paramsSchema.parse(binding.params)
+      } catch (err) {
+        // Invalid stored params: record a failed run for this item and keep going.
+        const message = err instanceof Error ? err.message : String(err)
+        const ts = now().toISOString()
+        db.prepare(
+          `INSERT INTO statistics_runs
+             (id, item_id, period, params_json, status, error, details_json, started_at, finished_at)
+           VALUES (?, ?, ?, '{}', 'failed', ?, '[]', ?, ?)`,
+        ).run(newId(), item.id, period, message, ts, ts)
+        continue
+      }
       try {
         const { runId } = await runStatistic(db, item, { period, params, stores }, { now, newId })
         runIds[item.id] = runId
@@ -249,6 +269,7 @@ export function createWorkbenchApp(options: {
     relations: {
       list: () => categories.relations.list(),
       create: (input) => categories.relations.create(input),
+      update: (id, input) => categories.relations.update(id, input),
       remove: (id) => categories.relations.remove(id),
     },
     accounts: {
@@ -277,6 +298,7 @@ export function createWorkbenchApp(options: {
       datasets: () => datasetRegistry.list(),
       queryDataset,
       listRawFiles: (filter) => listRawFiles(db, filter),
+      revealRawFile: (id) => getRawFilePath(db, join(dataDir, 'raw'), id),
     },
     statistics: {
       items: () => statisticsRegistry.listInfo(),

@@ -5,6 +5,7 @@ import { CHANNELS } from '../shared/channels'
 
 export interface IpcExtras {
   openPath(p: string): Promise<void>
+  showItemInFolder(p: string): void
 }
 
 export function registerIpc(
@@ -47,6 +48,11 @@ export function registerIpc(
   handle(CHANNELS.relations.list, () => app.relations.list())
   handle(CHANNELS.relations.create, (input: Parameters<WorkbenchApp['relations']['create']>[0]) =>
     app.relations.create(input)
+  )
+  handle(
+    CHANNELS.relations.update,
+    (id: string, input: Parameters<WorkbenchApp['relations']['update']>[1]) =>
+      app.relations.update(id, input)
   )
   handle(CHANNELS.relations.remove, (id: string) => app.relations.remove(id))
 
@@ -93,6 +99,10 @@ export function registerIpc(
   handle(CHANNELS.data.listRawFiles, (filter?: { period?: string; source?: string }) =>
     app.data.listRawFiles(filter)
   )
+  handle(CHANNELS.data.revealRawFile, (id: string) => {
+    const p = app.data.revealRawFile(id)
+    extras.showItemInFolder(p)
+  })
 
   handle(CHANNELS.statistics.items, () => app.statistics.items())
   handle(CHANNELS.statistics.bindings, () => app.statistics.bindings())

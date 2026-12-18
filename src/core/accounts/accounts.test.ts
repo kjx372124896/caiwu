@@ -655,6 +655,30 @@ describe('account service – list, rename and updateFields', () => {
 
     expect(() => h.svc.updateFields('missing', {})).toThrow(/账号不存在/)
   })
+
+  it('rejects non-string field values with a Chinese error', async () => {
+    const h = setup()
+    const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
+    h.categories.fields.create(store.id, { key: 'shop_name', label: '店铺名' })
+    const acc = await h.svc.create({ categoryId: store.id, name: 'Shop A' })
+
+    await expect(
+      h.svc.create({
+        categoryId: store.id,
+        name: 'Shop B',
+        fields: { shop_name: 123 as unknown as string },
+      }),
+    ).rejects.toThrow('字段值必须为文本：shop_name')
+    expect(h.svc.list().map((a) => a.name)).toEqual(['Shop A'])
+
+    expect(() =>
+      h.svc.updateFields(acc.id, { shop_name: { bad: true } as unknown as string }),
+    ).toThrow('字段值必须为文本：shop_name')
+    expect(() =>
+      h.svc.updateFields(acc.id, { shop_name: null as unknown as string }),
+    ).toThrow('字段值必须为文本：shop_name')
+    expect(h.svc.get(acc.id).fields).toEqual({})
+  })
 })
 
 describe('account service – refreshLoginStatus', () => {

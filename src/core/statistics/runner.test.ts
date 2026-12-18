@@ -356,11 +356,41 @@ describe('statistics runner', () => {
     expect(updated.handledAt).toBeTruthy()
     expect(updated.handledAt).not.toBe('2026-12-17T08:00:00.000Z')
 
-    // 显式传空 note：覆盖为空
+    // 显式传空 note：覆盖为空；回到 pending 清空处理人与处理时间
     setExceptionDisposition(db, row.id, { disposition: 'pending', note: '' })
     updated = getLatestStatRun(db, 'demo', '2026-11')!.exceptions[0]
     expect(updated.note).toBe('')
     expect(updated.disposition).toBe('pending')
+    expect(updated.handledAt).toBeNull()
+    expect(updated.handledBy).toBeNull()
+  })
+
+  it('setExceptionDisposition validates disposition and only stamps handled_at for handled/ignored', async () => {
+    const item = fakeItem([exA])
+    await runStatistic(db, item, { period: '2026-11', params: {}, stores: [] })
+    const row = getLatestStatRun(db, 'demo', '2026-11')!.exceptions[0]
+
+    expect(() =>
+      setExceptionDisposition(db, row.id, { disposition: 'bogus' as never }),
+    ).toThrow('无效的处理状态：bogus')
+    expect(getLatestStatRun(db, 'demo', '2026-11')!.exceptions[0]).toMatchObject({
+      disposition: 'pending',
+      handledAt: null,
+      handledBy: null,
+    })
+
+    const fixedNow = () => new Date('2026-12-17T08:00:00.000Z')
+    setExceptionDisposition(db, row.id, { disposition: 'ignored', handledBy: '甲' }, fixedNow)
+    let updated = getLatestStatRun(db, 'demo', '2026-11')!.exceptions[0]
+    expect(updated.handledAt).toBe('2026-12-17T08:00:00.000Z')
+    expect(updated.handledBy).toBe('甲')
+
+    // Returning to pending clears handled_at/handled_by even when handledBy is supplied.
+    setExceptionDisposition(db, row.id, { disposition: 'pending', handledBy: '乙' }, fixedNow)
+    updated = getLatestStatRun(db, 'demo', '2026-11')!.exceptions[0]
+    expect(updated.disposition).toBe('pending')
+    expect(updated.handledAt).toBeNull()
+    expect(updated.handledBy).toBeNull()
   })
 
   it('setExceptionDisposition throws for unknown exception id', () => {

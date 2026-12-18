@@ -5,6 +5,7 @@ import ExcelJS from 'exceljs'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
+import { openDatabase } from './db/database'
 import type { EgoCli, EgoProfile } from './profiles/egoCli'
 
 async function writeXlsx(file: string, rows: (string | number | null)[][]): Promise<void> {
@@ -110,6 +111,14 @@ describe('workbench app', () => {
       toCardinality: 'one',
     })
     expect(app.relations.list()).toEqual([rel])
+    app.relations.update(rel.id, {
+      name: '绑定支付宝2',
+      fromCardinality: 'many',
+      toCardinality: 'many',
+    })
+    expect(app.relations.list()).toEqual([
+      { ...rel, name: '绑定支付宝2', fromCardinality: 'many', toCardinality: 'many' },
+    ])
 
     const a = await app.accounts.create({ categoryId: catA.id, name: '主账号' })
     const b = await app.accounts.create({ categoryId: catB.id, name: '支付宝账号' })
@@ -220,6 +229,8 @@ describe('workbench app', () => {
     expect(rawFiles[0].source).toBe('jst-orders')
     expect(rawFiles[0].ownerId).toBe(jstAccount.id)
     expect(rawFiles[0].ownerName).toBe(jstAccount.name)
+    expect(app.data.revealRawFile(rawFiles[0].id)).toBe(resolve(rawFiles[0].path))
+    expect(() => app.data.revealRawFile('missing')).toThrow('原始文件不存在：missing')
 
     expect(app.statistics.items().map((i) => i.id)).toEqual(['store-sales-expense'])
     const statBindings = app.statistics.bindings()
@@ -310,6 +321,43 @@ describe('workbench app', () => {
     expect(() => app.exceptions.setDisposition(999999, { disposition: 'ignored' })).toThrow(
       '异常记录不存在：999999',
     )
+  })
+
+  it('records a failed run and continues when stored statistics binding params are invalid', async () => {
+    const app = openApp({ ego: { listProfiles: async () => [] } })
+    const storeCat = app.categories.create({ name: '店铺', profilePrefix: 'store' })
+    await app.accounts.create({ categoryId: storeCat.id, name: '联调店' })
+    app.statistics.saveBinding('store-sales-expense', {
+      storeCategoryId: storeCat.id,
+      enabled: true,
+      params: { includeRefunds: true },
+    })
+    const rawDb = openDatabase(join(dataDir, 'data.db'))
+    rawDb
+      .prepare("UPDATE stat_bindings SET params_json = ? WHERE stat_item_id = 'store-sales-expense'")
+      .run('{"includeRefunds":"bad"}')
+    rawDb.close()
+
+    await expect(app.statistics.run({ period: '2026-11' })).resolves.toEqual({ runIds: {} })
+    expect(app.statistics.latest('store-sales-expense', '2026-11')).toBeNull()
+
+    const checkDb = openDatabase(join(dataDir, 'data.db'))
+    const failed = checkDb
+      .prepare(
+        `SELECT status, error, params_json, details_json FROM statistics_runs
+          WHERE item_id = 'store-sales-expense' AND period = '2026-11'`,
+      )
+      .get() as {
+      status: string
+      error: string | null
+      params_json: string
+      details_json: string
+    }
+    expect(failed.status).toBe('failed')
+    expect(failed.error).toBeTruthy()
+    expect(failed.params_json).toBe('{}')
+    expect(failed.details_json).toBe('[]')
+    checkDb.close()
   })
 
   it('delegates collection.retryRun and collection.cancelBatch', async () => {

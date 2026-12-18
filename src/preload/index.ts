@@ -26,6 +26,7 @@ const api: WorkbenchApi = {
   relations: {
     list: () => invoke(CHANNELS.relations.list),
     create: (input) => invoke(CHANNELS.relations.create, input),
+    update: (id, input) => invoke(CHANNELS.relations.update, id, input),
     remove: (id) => invoke(CHANNELS.relations.remove, id)
   },
   accounts: {
@@ -59,7 +60,8 @@ const api: WorkbenchApi = {
     listRawFiles: (filter) =>
       filter === undefined
         ? invoke(CHANNELS.data.listRawFiles)
-        : invoke(CHANNELS.data.listRawFiles, filter)
+        : invoke(CHANNELS.data.listRawFiles, filter),
+    revealRawFile: (id) => invoke(CHANNELS.data.revealRawFile, id)
   },
   statistics: {
     items: () => invoke(CHANNELS.statistics.items),

@@ -50,6 +50,10 @@ export interface CategoryService {
       fromCardinality: Cardinality
       toCardinality: Cardinality
     }): CategoryRelation
+    update(
+      id: string,
+      input: { name: string; fromCardinality: Cardinality; toCardinality: Cardinality },
+    ): void
     remove(id: string): void
   }
 }
@@ -359,6 +363,57 @@ export function createCategoryService(
         fromCardinality: input.fromCardinality,
         toCardinality: input.toCardinality,
       }
+    },
+
+    update(
+      id: string,
+      input: { name: string; fromCardinality: Cardinality; toCardinality: Cardinality },
+    ): void {
+      transaction(db, () => {
+        const found = db.prepare('SELECT id FROM category_relations WHERE id = ?').get(id)
+        if (!found) throw new Error(`关联不存在：${id}`)
+        const name = input.name.trim()
+        if (!name) throw new Error('关联名称不能为空')
+        if (!CARDINALITIES.has(input.fromCardinality)) {
+          throw new Error(
+            `关联基数不合法：${JSON.stringify(input.fromCardinality)}（只接受 one 或 many）`,
+          )
+        }
+        if (!CARDINALITIES.has(input.toCardinality)) {
+          throw new Error(
+            `关联基数不合法：${JSON.stringify(input.toCardinality)}（只接受 one 或 many）`,
+          )
+        }
+        if (input.fromCardinality === 'one') {
+          const violating = db
+            .prepare(
+              `SELECT from_account_id FROM account_links
+               WHERE relation_id = ?
+               GROUP BY from_account_id
+               HAVING COUNT(*) > 1
+               LIMIT 1`,
+            )
+            .get(id) as { from_account_id: string } | undefined
+          if (violating) throw new Error('已有账号关联了多个目标，不能改为一对一')
+        }
+        if (input.toCardinality === 'one') {
+          const violating = db
+            .prepare(
+              `SELECT to_account_id FROM account_links
+               WHERE relation_id = ?
+               GROUP BY to_account_id
+               HAVING COUNT(*) > 1
+               LIMIT 1`,
+            )
+            .get(id) as { to_account_id: string } | undefined
+          if (violating) throw new Error('已有目标账号被多个账号关联，不能改为一对一')
+        }
+        db.prepare(
+          `UPDATE category_relations
+              SET name = ?, from_cardinality = ?, to_cardinality = ?
+            WHERE id = ?`,
+        ).run(name, input.fromCardinality, input.toCardinality, id)
+      })
     },
 
     remove(id: string): void {

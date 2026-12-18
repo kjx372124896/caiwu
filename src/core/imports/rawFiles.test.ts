@@ -74,12 +74,12 @@ describe('importRawFile', () => {
   it('first import copies the file under rawRoot and marks it current and pending', () => {
     const first = importRawFile(db, base, deps())
     const expectedDir = join(rawRoot, '2026-01', 'jst-orders', 'account-acc-1')
-    const expectedPath = join(expectedDir, `${nowMs}-a.xlsx`)
+    const expectedPath = join(expectedDir, `${nowMs}-rf-1-a.xlsx`)
 
     expect(first.path).toBe(expectedPath)
     expect(existsSync(expectedPath)).toBe(true)
     expect(readFileSync(expectedPath, 'utf8')).toBe('content-A')
-    expect(readdirSync(expectedDir)).toEqual([`${nowMs}-a.xlsx`])
+    expect(readdirSync(expectedDir)).toEqual([`${nowMs}-rf-1-a.xlsx`])
 
     expect(first.id).toBe('rf-1')
     expect(first.batchId).toBe('batch-1')
@@ -101,12 +101,12 @@ describe('importRawFile', () => {
     const refunds = importRawFile(db, { ...base, source: 'jst-refunds' }, deps())
     expect(refunds.id).toBe('rf-1')
     expect(refunds.source).toBe('jst-refunds')
-    expect(refunds.path).toBe(join(rawRoot, '2026-01', 'jst-refunds', 'account-acc-1', `${nowMs}-a.xlsx`))
+    expect(refunds.path).toBe(join(rawRoot, '2026-01', 'jst-refunds', 'account-acc-1', `${nowMs}-rf-1-a.xlsx`))
     expect(refunds.isCurrent).toBe(true)
 
     const custom = importRawFile(db, { ...base, source: 'custom item.v2' }, deps())
     expect(custom.source).toBe('custom item.v2')
-    expect(custom.path).toBe(join(rawRoot, '2026-01', 'custom item.v2', 'account-acc-1', `${nowMs}-a.xlsx`))
+    expect(custom.path).toBe(join(rawRoot, '2026-01', 'custom item.v2', 'account-acc-1', `${nowMs}-rf-2-a.xlsx`))
     expect(custom.isCurrent).toBe(true)
 
     // Same content under a different source is a different row and does not supersede another source.
@@ -138,7 +138,7 @@ describe('importRawFile', () => {
     expect(second.id).toBe('rf-2')
     expect(second.isCurrent).toBe(true)
     expect(second.sha256).toBe(sha256(fileB))
-    expect(second.path).toBe(join(rawRoot, '2026-01', 'jst-orders', 'account-acc-1', `${nowMs}-b.xlsx`))
+    expect(second.path).toBe(join(rawRoot, '2026-01', 'jst-orders', 'account-acc-1', `${nowMs}-rf-2-b.xlsx`))
     expect(existsSync(second.path)).toBe(true)
 
     const rows = listAll(db)
@@ -172,7 +172,7 @@ describe('importRawFile', () => {
     const first = importRawFile(db, base, deps())
     const otherOwner = importRawFile(db, { ...base, ownerId: 'acc-2' }, deps())
     expect(otherOwner.isCurrent).toBe(true)
-    expect(otherOwner.path).toBe(join(rawRoot, '2026-01', 'jst-orders', 'account-acc-2', `${nowMs}-a.xlsx`))
+    expect(otherOwner.path).toBe(join(rawRoot, '2026-01', 'jst-orders', 'account-acc-2', `${nowMs}-rf-2-a.xlsx`))
     expect(listAll(db).filter((f) => f.isCurrent).map((f) => f.id)).toEqual([first.id, otherOwner.id])
   })
 
@@ -228,7 +228,7 @@ describe('importRawFile', () => {
     expect(imported.source).toBe('custom item.v2')
     expect(imported.ownerId).toBe('acc.1')
     expect(imported.path).toBe(
-      join(rawRoot, '2026-01', 'custom item.v2', 'account-acc.1', `${nowMs}-a.xlsx`),
+      join(rawRoot, '2026-01', 'custom item.v2', 'account-acc.1', `${nowMs}-rf-1-a.xlsx`),
     )
     expect(existsSync(imported.path)).toBe(true)
   })
@@ -262,6 +262,24 @@ describe('importRawFile', () => {
 
   it('keeps the original basename for paths outside cwd and deterministic timestamps', () => {
     const first = importRawFile(db, base, deps())
-    expect(basename(first.path)).toBe(`${nowMs}-a.xlsx`)
+    expect(basename(first.path)).toBe(`${nowMs}-rf-1-a.xlsx`)
+  })
+
+  it('keeps distinct dest files for different content with the same basename within one millisecond', () => {
+    const sameNameDir = join(root, 'same-name')
+    mkdirSync(sameNameDir, { recursive: true })
+    const sameNameFile = join(sameNameDir, 'a.xlsx')
+    writeFileSync(sameNameFile, 'content-A2')
+
+    const first = importRawFile(db, base, deps())
+    const second = importRawFile(db, { ...base, sourceFile: sameNameFile }, deps())
+
+    expect(second.id).toBe('rf-2')
+    expect(second.path).not.toBe(first.path)
+    expect(existsSync(first.path)).toBe(true)
+    expect(existsSync(second.path)).toBe(true)
+    expect(readFileSync(first.path, 'utf8')).toBe('content-A')
+    expect(readFileSync(second.path, 'utf8')).toBe('content-A2')
+    expect(listAll(db)).toHaveLength(2)
   })
 })

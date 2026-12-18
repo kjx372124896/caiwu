@@ -38,7 +38,8 @@ app.whenReady().then(() => {
     openPath: async (p) => {
       const error = await shell.openPath(p)
       if (error) throw new Error(error)
-    }
+    },
+    showItemInFolder: (p) => shell.showItemInFolder(p)
   })
 
   createWindow()

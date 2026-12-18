@@ -29,6 +29,7 @@ export const CHANNELS = {
   relations: {
     list: 'wb:relations:list',
     create: 'wb:relations:create',
+    update: 'wb:relations:update',
     remove: 'wb:relations:remove'
   },
   accounts: {
@@ -54,7 +55,8 @@ export const CHANNELS = {
   data: {
     datasets: 'wb:data:datasets',
     queryDataset: 'wb:data:queryDataset',
-    listRawFiles: 'wb:data:listRawFiles'
+    listRawFiles: 'wb:data:listRawFiles',
+    revealRawFile: 'wb:data:revealRawFile'
   },
   statistics: {
     items: 'wb:statistics:items',

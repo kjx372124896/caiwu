@@ -329,6 +329,110 @@ describe('category service – relations', () => {
     expect(count(h.db, 'SELECT COUNT(*) AS n FROM category_relations WHERE id = ?', r1.id)).toBe(0)
     expect(() => h.svc.relations.remove(r1.id)).toThrow(/关联不存在/)
   })
+
+  it('update renames and changes cardinality while preserving account_links', () => {
+    const h = setup()
+    const a = h.svc.create({ name: '店铺' })
+    const b = h.svc.create({ name: '店铺支付宝' })
+    const r = h.svc.relations.create({
+      name: '旧名',
+      fromCategoryId: a.id,
+      toCategoryId: b.id,
+      fromCardinality: 'one',
+      toCardinality: 'many',
+    })
+    insertAccount(h.db, 'acc-a', a.id, '店铺A')
+    insertAccount(h.db, 'acc-b', b.id, '支付宝B')
+    h.db
+      .prepare('INSERT INTO account_links (relation_id, from_account_id, to_account_id) VALUES (?, ?, ?)')
+      .run(r.id, 'acc-a', 'acc-b')
+
+    h.svc.relations.update(r.id, { name: ' 新名 ', fromCardinality: 'many', toCardinality: 'many' })
+    expect(h.svc.relations.list()).toEqual([
+      { ...r, name: '新名', fromCardinality: 'many', toCardinality: 'many' },
+    ])
+    expect(
+      h.db
+        .prepare('SELECT relation_id, from_account_id, to_account_id FROM account_links WHERE relation_id = ?')
+        .all(r.id),
+    ).toEqual([{ relation_id: r.id, from_account_id: 'acc-a', to_account_id: 'acc-b' }])
+
+    // Narrowing back to one/one is allowed when no account_links violate it.
+    h.svc.relations.update(r.id, { name: '新名', fromCardinality: 'one', toCardinality: 'one' })
+    expect(h.svc.relations.list()).toEqual([
+      { ...r, name: '新名', fromCardinality: 'one', toCardinality: 'one' },
+    ])
+    expect(count(h.db, 'SELECT COUNT(*) AS n FROM account_links WHERE relation_id = ?', r.id)).toBe(1)
+  })
+
+  it('update validates relation id, name and cardinalities without changing data', () => {
+    const h = setup()
+    const a = h.svc.create({ name: 'A' })
+    const b = h.svc.create({ name: 'B' })
+    const r = h.svc.relations.create({
+      name: 'r',
+      fromCategoryId: a.id,
+      toCategoryId: b.id,
+      fromCardinality: 'one',
+      toCardinality: 'one',
+    })
+
+    expect(() =>
+      h.svc.relations.update('missing', { name: 'x', fromCardinality: 'one', toCardinality: 'one' }),
+    ).toThrow('关联不存在：missing')
+    expect(() =>
+      h.svc.relations.update(r.id, { name: '   ', fromCardinality: 'one', toCardinality: 'one' }),
+    ).toThrow('关联名称不能为空')
+    expect(() =>
+      h.svc.relations.update(r.id, {
+        name: 'x',
+        fromCardinality: 'few' as never,
+        toCardinality: 'one',
+      }),
+    ).toThrow(/基数/)
+    expect(() =>
+      h.svc.relations.update(r.id, {
+        name: 'x',
+        fromCardinality: 'one',
+        toCardinality: 'two' as never,
+      }),
+    ).toThrow(/基数/)
+    expect(h.svc.relations.list()).toEqual([r])
+  })
+
+  it('update refuses to narrow to one when existing account_links violate the cardinality', () => {
+    const h = setup()
+    const a = h.svc.create({ name: 'A' })
+    const b = h.svc.create({ name: 'B' })
+    const r = h.svc.relations.create({
+      name: 'r',
+      fromCategoryId: a.id,
+      toCategoryId: b.id,
+      fromCardinality: 'many',
+      toCardinality: 'many',
+    })
+    insertAccount(h.db, 'acc-a1', a.id, 'A1')
+    insertAccount(h.db, 'acc-a2', a.id, 'A2')
+    insertAccount(h.db, 'acc-b1', b.id, 'B1')
+    insertAccount(h.db, 'acc-b2', b.id, 'B2')
+    const insertLink = h.db.prepare(
+      'INSERT INTO account_links (relation_id, from_account_id, to_account_id) VALUES (?, ?, ?)',
+    )
+    insertLink.run(r.id, 'acc-a1', 'acc-b1')
+    insertLink.run(r.id, 'acc-a1', 'acc-b2')
+    insertLink.run(r.id, 'acc-a2', 'acc-b1')
+
+    // acc-a1 has two targets -> from cardinality cannot become one.
+    expect(() =>
+      h.svc.relations.update(r.id, { name: 'r', fromCardinality: 'one', toCardinality: 'many' }),
+    ).toThrow('已有账号关联了多个目标，不能改为一对一')
+    // acc-b1 is targeted by two accounts -> to cardinality cannot become one.
+    expect(() =>
+      h.svc.relations.update(r.id, { name: 'r', fromCardinality: 'many', toCardinality: 'one' }),
+    ).toThrow('已有目标账号被多个账号关联，不能改为一对一')
+    expect(h.svc.relations.list()).toEqual([r])
+    expect(count(h.db, 'SELECT COUNT(*) AS n FROM account_links WHERE relation_id = ?', r.id)).toBe(3)
+  })
 })
 
 describe('category service – remove protection', () => {

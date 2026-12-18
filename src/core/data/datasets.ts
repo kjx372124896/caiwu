@@ -1,3 +1,4 @@
+import { resolve, sep } from 'node:path'
 import type { Db } from '../db/database'
 import type { RawFile } from '../imports/rawFiles'
 
@@ -148,6 +149,20 @@ interface RawFileInfoRow {
   parseStatus: string
   importedAt: string
   ownerName: string | null
+}
+
+/** Resolves a registered raw file's on-disk path, rejecting paths outside rawRoot. */
+export function getRawFilePath(db: Db, rawRoot: string, id: string): string {
+  const row = db.prepare('SELECT path FROM raw_files WHERE id = ?').get(id) as
+    | { path: string }
+    | undefined
+  if (!row) throw new Error(`原始文件不存在：${id}`)
+  const root = resolve(rawRoot)
+  const resolved = resolve(row.path)
+  if (!resolved.startsWith(root + sep)) {
+    throw new Error('原始文件路径超出数据目录')
+  }
+  return resolved
 }
 
 export function listRawFiles(db: Db, filter?: { period?: string; source?: string }): RawFileInfo[] {

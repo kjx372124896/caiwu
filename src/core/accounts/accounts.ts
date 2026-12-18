@@ -197,7 +197,8 @@ export function createAccountService(
     for (const [key, raw] of Object.entries(fields)) {
       const fieldId = idByKey.get(key)
       if (!fieldId) throw new Error(`未知字段：${key}`)
-      const value = (raw ?? '').trim()
+      if (typeof raw !== 'string') throw new Error(`字段值必须为文本：${key}`)
+      const value = raw.trim()
       if (value !== '') values.push({ fieldId, value })
     }
     return values

@@ -13,6 +13,8 @@ const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 
 export type Disposition = 'pending' | 'handled' | 'ignored'
 
+const DISPOSITIONS: ReadonlySet<string> = new Set<Disposition>(['pending', 'handled', 'ignored'])
+
 export interface ExceptionRow {
   id: number
   bizKey: string
@@ -287,13 +289,23 @@ export function setExceptionDisposition(
   input: { disposition: Disposition; note?: string; handledBy?: string },
   now: () => Date = () => new Date(),
 ): void {
-  const sets = ['disposition = ?', 'handled_at = ?']
-  const values: (string | number | null)[] = [input.disposition, now().toISOString()]
+  if (!DISPOSITIONS.has(input.disposition)) {
+    throw new Error(`无效的处理状态：${String(input.disposition)}`)
+  }
+  const sets = ['disposition = ?']
+  const values: (string | number | null)[] = [input.disposition]
+  if (input.disposition === 'pending') {
+    // Returning to pending clears any previous handling metadata.
+    sets.push('handled_at = NULL', 'handled_by = NULL')
+  } else {
+    sets.push('handled_at = ?')
+    values.push(now().toISOString())
+  }
   if (input.note !== undefined) {
     sets.push('note = ?')
     values.push(input.note)
   }
-  if (input.handledBy !== undefined) {
+  if (input.handledBy !== undefined && input.disposition !== 'pending') {
     sets.push('handled_by = ?')
     values.push(input.handledBy)
   }
