@@ -1,6 +1,7 @@
 import { useEffect, useState, type JSX } from 'react'
 import { APP_INFO } from '../../core/info'
 import AccountsPage from './pages/AccountsPage'
+import CollectionPage from './pages/CollectionPage'
 
 type NavKey = 'accounts' | 'collection' | 'data' | 'statistics'
 
@@ -54,12 +55,7 @@ export function App(): JSX.Element {
       </nav>
       <main className="app-main">
         {active === 'accounts' && <AccountsPage />}
-        {active === 'collection' && (
-          <div className="placeholder">
-            <h2>采集管理</h2>
-            <p>开发中</p>
-          </div>
-        )}
+        {active === 'collection' && <CollectionPage />}
         {active === 'data' && (
           <div className="placeholder">
             <h2>数据管理</h2>

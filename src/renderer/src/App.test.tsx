@@ -103,8 +103,9 @@ describe('App', () => {
     await screen.findByRole('heading', { name: '分类与关联' })
 
     await user.click(screen.getByRole('button', { name: '采集管理' }))
+    expect(await screen.findByText('暂无采集项')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '采集管理' })).toBeInTheDocument()
-    expect(screen.getByText('开发中')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '一键采集' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: '分类与关联' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '采集管理' })).toHaveAttribute('aria-current', 'page')
 
