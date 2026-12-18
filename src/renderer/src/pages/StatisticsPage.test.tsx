@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -230,20 +230,21 @@ describe('StatisticsPage', () => {
     await within(summary).findByText('联调店')
 
     const periodInput = screen.getByLabelText('账期')
-    fireEvent.change(periodInput, { target: { value: '2026-11' } })
+    const nextPeriod = lastMonth() === '2026-11' ? '2026-10' : '2026-11'
+    fireEvent.change(periodInput, { target: { value: nextPeriod } })
     await waitFor(() =>
-      expect(api.statistics.latest).toHaveBeenCalledWith('store-sales-expense', '2026-11'),
+      expect(api.statistics.latest).toHaveBeenCalledWith('store-sales-expense', nextPeriod),
     )
 
     const callsBeforeRun = api.statistics.latest.mock.calls.length
     await user.click(screen.getByRole('button', { name: '运行统计' }))
-    await waitFor(() => expect(api.statistics.run).toHaveBeenCalledWith({ period: '2026-11' }))
+    await waitFor(() => expect(api.statistics.run).toHaveBeenCalledWith({ period: nextPeriod }))
     await waitFor(() =>
       expect(api.statistics.latest.mock.calls.length).toBeGreaterThan(callsBeforeRun),
     )
-    expect(api.statistics.latest).toHaveBeenLastCalledWith('store-sales-expense', '2026-11')
+    expect(api.statistics.latest).toHaveBeenLastCalledWith('store-sales-expense', nextPeriod)
 
-    const itemResult = screen.getByRole('region', { name: '每店月度销售额与支出结果' })
+    const itemResult = await screen.findByRole('region', { name: '每店月度销售额与支出结果' })
     const exceptionRow = within(itemResult)
       .getByText('售后退款未找到对应订单：X')
       .closest('li')!
@@ -255,7 +256,7 @@ describe('StatisticsPage', () => {
     await waitFor(() =>
       expect(api.statistics.latest.mock.calls.length).toBeGreaterThan(callsBeforeDisposition),
     )
-    expect(api.statistics.latest).toHaveBeenLastCalledWith('store-sales-expense', '2026-11')
+    expect(api.statistics.latest).toHaveBeenLastCalledWith('store-sales-expense', nextPeriod)
   })
 
   it('saves the binding with edited params and refreshes bindings and latest', async () => {
@@ -293,6 +294,43 @@ describe('StatisticsPage', () => {
     expect(
       await screen.findByText('暂无统计结果，请先采集数据后运行统计'),
     ).toBeInTheDocument()
+  })
+
+  it('ignores stale run results when the period changes while a run is in flight', async () => {
+    const api = stubWorkbench()
+    const oldRun = makeLatest()
+    oldRun.exceptions[0].message = '旧账期异常'
+    const newRun = makeLatest()
+    newRun.exceptions[0].message = '新账期异常'
+    api.statistics.latest.mockImplementation((_itemId: string, targetPeriod: string) =>
+      Promise.resolve(targetPeriod === lastMonth() ? oldRun : newRun),
+    )
+    let resolveRun!: (value: { runIds: Record<string, string> }) => void
+    api.statistics.run.mockImplementation(
+      () =>
+        new Promise<{ runIds: Record<string, string> }>((resolve) => {
+          resolveRun = resolve
+        }),
+    )
+    render(<StatisticsPage />)
+
+    await screen.findByText('旧账期异常')
+    const runButton = screen.getByRole('button', { name: '运行统计' })
+    fireEvent.click(runButton)
+    await waitFor(() => expect(api.statistics.run).toHaveBeenCalledWith({ period: lastMonth() }))
+
+    const nextPeriod = lastMonth() === '2026-11' ? '2026-10' : '2026-11'
+    fireEvent.change(screen.getByLabelText('账期'), { target: { value: nextPeriod } })
+    await screen.findByText('新账期异常')
+
+    await act(async () => {
+      resolveRun({ runIds: { 'store-sales-expense': 'r2' } })
+    })
+    await waitFor(() => expect(runButton).toBeEnabled())
+    // The late fetch for the old period is ignored; the new period's result stays visible.
+    expect(api.statistics.latest).toHaveBeenLastCalledWith('store-sales-expense', lastMonth())
+    expect(screen.queryByText('旧账期异常')).not.toBeInTheDocument()
+    expect(screen.getByText('新账期异常')).toBeInTheDocument()
   })
 
   it('shows an error banner when initial loading fails', async () => {

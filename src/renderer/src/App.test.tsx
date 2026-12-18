@@ -28,6 +28,7 @@ function stubWorkbench(): WorkbenchApi {
     relations: {
       list: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
+      update: vi.fn(),
       remove: vi.fn(),
     },
     accounts: {
@@ -54,6 +55,7 @@ function stubWorkbench(): WorkbenchApi {
       datasets: vi.fn().mockResolvedValue([]),
       queryDataset: vi.fn(),
       listRawFiles: vi.fn().mockResolvedValue([]),
+      revealRawFile: vi.fn().mockResolvedValue(undefined),
     },
     statistics: {
       items: vi.fn().mockResolvedValue([]),

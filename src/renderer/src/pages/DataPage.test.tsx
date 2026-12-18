@@ -16,6 +16,7 @@ import type {
   CollectionRun,
 } from '../../../core/collection/runner'
 import DataPage from './DataPage'
+import { formatDateTime } from '../utils'
 
 const COLUMNS: DatasetColumn[] = [
   { key: 'store_name', label: '店铺', kind: 'text' },
@@ -110,6 +111,7 @@ function stubWorkbench() {
       datasets: vi.fn().mockResolvedValue(DATASETS),
       queryDataset: vi.fn().mockResolvedValue(QUERY_RESULT),
       listRawFiles: vi.fn().mockResolvedValue(RAW_FILES),
+      revealRawFile: vi.fn().mockResolvedValue(undefined),
     },
     collection: {
       listBatches: vi.fn().mockResolvedValue(BATCH_SUMMARIES),
@@ -217,8 +219,26 @@ describe('DataPage', () => {
     expect(within(row).getByText('聚水潭一号')).toBeInTheDocument()
     expect(within(row).getByText('当前')).toBeInTheDocument()
     expect(within(row).getByText('已解析')).toBeInTheDocument()
-    expect(within(row).getByText('2026-12-01 00:00:00')).toBeInTheDocument()
+    expect(within(row).getByText(formatDateTime(RAW_FILES[0].importedAt))).toBeInTheDocument()
     expect(within(table).queryByText('C:/raw/a.xlsx')).not.toBeInTheDocument()
+
+    await user.click(within(row).getByRole('button', { name: '在文件夹中显示' }))
+    await waitFor(() => expect(api.data.revealRawFile).toHaveBeenCalledWith('rf1'))
+  })
+
+  it('shows an error banner when revealing a raw file fails', async () => {
+    const api = stubWorkbench()
+    api.data.revealRawFile.mockRejectedValue(new Error('原始文件不存在：rf1'))
+    const user = userEvent.setup()
+    render(<DataPage />)
+    await screen.findByRole('table')
+
+    await user.click(screen.getByRole('button', { name: '原始报表' }))
+    const table = await screen.findByRole('table')
+    const row = within(table).getByText('a.xlsx').closest('tr') as HTMLElement
+    await user.click(within(row).getByRole('button', { name: '在文件夹中显示' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('原始文件不存在：rf1')
   })
 
   it('switches to collection batches and shows run details for a clicked batch', async () => {

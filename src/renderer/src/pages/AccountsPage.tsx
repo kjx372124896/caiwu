@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
+import { Fragment, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
 import type { Account, LoginStatus } from '../../../core/accounts/accounts'
 import type {
   Cardinality,
@@ -63,6 +63,73 @@ function FieldRow(props: {
   )
 }
 
+function RelationRow(props: {
+  relation: CategoryRelation
+  fromName: string
+  toName: string
+  onSave: (
+    relation: CategoryRelation,
+    input: { name: string; fromCardinality: Cardinality; toCardinality: Cardinality },
+  ) => void
+  onRemove: (relation: CategoryRelation) => void
+}): JSX.Element {
+  const { relation, fromName, toName, onSave, onRemove } = props
+  const [name, setName] = useState(relation.name)
+  const [fromCard, setFromCard] = useState<Cardinality>(relation.fromCardinality)
+  const [toCard, setToCard] = useState<Cardinality>(relation.toCardinality)
+
+  useEffect(() => {
+    setName(relation.name)
+    setFromCard(relation.fromCardinality)
+    setToCard(relation.toCardinality)
+  }, [relation.name, relation.fromCardinality, relation.toCardinality])
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    onSave(relation, { name, fromCardinality: fromCard, toCardinality: toCard })
+  }
+
+  return (
+    <li className="item-row">
+      <span className="item-name">{relation.name}</span>
+      <span className="item-meta">
+        {fromName} → {toName}（{CARDINALITY_LABELS[relation.fromCardinality]} /{' '}
+        {CARDINALITY_LABELS[relation.toCardinality]}）
+      </span>
+      <form className="field-label-form" aria-label="修改关联" onSubmit={handleSubmit}>
+        <label htmlFor={`relation-name-${relation.id}`}>名称</label>
+        <input
+          id={`relation-name-${relation.id}`}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <label htmlFor={`relation-from-card-${relation.id}`}>我方基数</label>
+        <select
+          id={`relation-from-card-${relation.id}`}
+          value={fromCard}
+          onChange={(e) => setFromCard(e.target.value as Cardinality)}
+        >
+          <option value="one">单值（one）</option>
+          <option value="many">多值（many）</option>
+        </select>
+        <label htmlFor={`relation-to-card-${relation.id}`}>对方基数</label>
+        <select
+          id={`relation-to-card-${relation.id}`}
+          value={toCard}
+          onChange={(e) => setToCard(e.target.value as Cardinality)}
+        >
+          <option value="one">单值（one）</option>
+          <option value="many">多值（many）</option>
+        </select>
+        <button type="submit">保存</button>
+      </form>
+      <button type="button" className="link-button" onClick={() => onRemove(relation)}>
+        删除关联
+      </button>
+    </li>
+  )
+}
+
 export default function AccountsPage(): JSX.Element {
   const [categories, setCategories] = useState<Category[]>([])
   const [fieldsByCategory, setFieldsByCategory] = useState<Record<string, CategoryField[]>>({})
@@ -90,6 +157,11 @@ export default function AccountsPage(): JSX.Element {
   const [accName, setAccName] = useState('')
   const [accFields, setAccFields] = useState<Record<string, string>>({})
   const [accLinks, setAccLinks] = useState<Record<string, string[]>>({})
+
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null)
+  const [editName, setEditName] = useState('')
+  const [editFields, setEditFields] = useState<Record<string, string>>({})
+  const [editLinks, setEditLinks] = useState<Record<string, string[]>>({})
 
   const mountedRef = useRef(true)
 
@@ -318,6 +390,25 @@ export default function AccountsPage(): JSX.Element {
     })
   }
 
+  const handleUpdateRelation = async (
+    relation: CategoryRelation,
+    input: { name: string; fromCardinality: Cardinality; toCardinality: Cardinality },
+  ): Promise<void> => {
+    const name = input.name.trim()
+    if (!name) {
+      setError('关联名称不能为空')
+      return
+    }
+    await runAction(async () => {
+      await window.workbench.relations.update(relation.id, {
+        name,
+        fromCardinality: input.fromCardinality,
+        toCardinality: input.toCardinality,
+      })
+      await fetchAll()
+    })
+  }
+
   const handleRemoveRelation = async (relation: CategoryRelation): Promise<void> => {
     if (!window.confirm(`确定删除关联「${relation.name}」吗？`)) return
     await runAction(async () => {
@@ -343,6 +434,73 @@ export default function AccountsPage(): JSX.Element {
     if (!window.confirm(`确定删除账号「${account.name}」吗？`)) return
     await runAction(async () => {
       await window.workbench.accounts.remove(account.id)
+      if (!mountedRef.current) return
+      setEditingAccountId((current) => (current === account.id ? null : current))
+      await reloadAccounts()
+    })
+  }
+
+  const startEditAccount = (account: Account): void => {
+    const links: Record<string, string[]> = {}
+    for (const rel of relations) {
+      if (rel.fromCategoryId === account.categoryId) {
+        links[rel.id] = [...(account.links[rel.id] ?? [])]
+      }
+    }
+    setEditingAccountId(account.id)
+    setEditName(account.name)
+    setEditFields({ ...account.fields })
+    setEditLinks(links)
+  }
+
+  const cancelEditAccount = (): void => {
+    setEditingAccountId(null)
+  }
+
+  const toggleEditLinkTarget = (relationId: string, targetId: string, checked: boolean): void => {
+    setEditLinks((current) => {
+      const existing = current[relationId] ?? []
+      const next = checked
+        ? existing.includes(targetId)
+          ? existing
+          : [...existing, targetId]
+        : existing.filter((id) => id !== targetId)
+      return { ...current, [relationId]: next }
+    })
+  }
+
+  const handleSaveAccountEdit = async (
+    event: FormEvent<HTMLFormElement>,
+    account: Account,
+  ): Promise<void> => {
+    event.preventDefault()
+    const name = editName.trim()
+    if (!name) return
+    const fields: Record<string, string> = {}
+    for (const field of fieldsByCategory[account.categoryId] ?? []) {
+      const value = (editFields[field.key] ?? '').trim()
+      if (value !== '') fields[field.key] = value
+    }
+    const editRelations = relations.filter((rel) => rel.fromCategoryId === account.categoryId)
+    const linksByRelation: Record<string, string[]> = {}
+    for (const rel of editRelations) {
+      if (rel.fromCardinality === 'one') {
+        const target = editLinks[rel.id]?.[0]
+        linksByRelation[rel.id] = target ? [target] : []
+      } else {
+        linksByRelation[rel.id] = [...(editLinks[rel.id] ?? [])]
+      }
+    }
+    await runAction(async () => {
+      if (name !== account.name) {
+        await window.workbench.accounts.rename(account.id, name)
+      }
+      await window.workbench.accounts.updateFields(account.id, fields)
+      for (const rel of editRelations) {
+        await window.workbench.accounts.setLinks(account.id, rel.id, linksByRelation[rel.id])
+      }
+      if (!mountedRef.current) return
+      setEditingAccountId(null)
       await reloadAccounts()
     })
   }
@@ -524,20 +682,14 @@ export default function AccountsPage(): JSX.Element {
                   <h4>关联</h4>
                   <ul className="item-list">
                     {selectedRelations.map((rel) => (
-                      <li key={rel.id} className="item-row">
-                        <span className="item-name">{rel.name}</span>
-                        <span className="item-meta">
-                          {categoryName(rel.fromCategoryId)} → {categoryName(rel.toCategoryId)}（
-                          {CARDINALITY_LABELS[rel.fromCardinality]} / {CARDINALITY_LABELS[rel.toCardinality]}）
-                        </span>
-                        <button
-                          type="button"
-                          className="link-button"
-                          onClick={() => void handleRemoveRelation(rel)}
-                        >
-                          删除关联
-                        </button>
-                      </li>
+                      <RelationRow
+                        key={rel.id}
+                        relation={rel}
+                        fromName={categoryName(rel.fromCategoryId)}
+                        toName={categoryName(rel.toCategoryId)}
+                        onSave={(target, input) => void handleUpdateRelation(target, input)}
+                        onRemove={(target) => void handleRemoveRelation(target)}
+                      />
                     ))}
                   </ul>
                   {selectedRelations.length === 0 && <p className="empty-hint">暂无关联</p>}
@@ -643,31 +795,131 @@ export default function AccountsPage(): JSX.Element {
           </thead>
           <tbody>
             {filteredAccounts.map((account) => (
-              <tr key={account.id}>
-                <td>{account.name}</td>
-                <td>{categoryName(account.categoryId)}</td>
-                <td>{fieldSummary(account)}</td>
-                <td>{linkSummary(account)}</td>
-                <td>
-                  <span className={`badge status-${account.loginStatus}`}>
-                    {loginStatusLabel(account.loginStatus)}
-                  </span>
-                </td>
-                <td>
-                  <code>{account.profileDirName}</code>
-                </td>
-                <td className="row-actions">
-                  <button type="button" onClick={() => void handleOpenEnv(account.id)}>
-                    打开环境
-                  </button>
-                  <button type="button" onClick={() => void handleRefreshLoginStatus(account.id)}>
-                    刷新登录状态
-                  </button>
-                  <button type="button" onClick={() => void handleRemoveAccount(account)}>
-                    删除
-                  </button>
-                </td>
-              </tr>
+              <Fragment key={account.id}>
+                <tr>
+                  <td>{account.name}</td>
+                  <td>{categoryName(account.categoryId)}</td>
+                  <td>{fieldSummary(account)}</td>
+                  <td>{linkSummary(account)}</td>
+                  <td>
+                    <span className={`badge status-${account.loginStatus}`}>
+                      {loginStatusLabel(account.loginStatus)}
+                    </span>
+                  </td>
+                  <td>
+                    <code>{account.profileDirName}</code>
+                  </td>
+                  <td className="row-actions">
+                    <button type="button" onClick={() => startEditAccount(account)}>
+                      编辑
+                    </button>
+                    <button type="button" onClick={() => void handleOpenEnv(account.id)}>
+                      打开环境
+                    </button>
+                    <button type="button" onClick={() => void handleRefreshLoginStatus(account.id)}>
+                      刷新登录状态
+                    </button>
+                    <button type="button" onClick={() => void handleRemoveAccount(account)}>
+                      删除
+                    </button>
+                  </td>
+                </tr>
+                {editingAccountId === account.id && (
+                  <tr className="account-edit-row">
+                    <td colSpan={7}>
+                      <form
+                        className="inline-form wrap"
+                        aria-label="编辑账号"
+                        onSubmit={(e) => void handleSaveAccountEdit(e, account)}
+                      >
+                        <h4>编辑账号：{account.name}</h4>
+                        <div className="form-row">
+                          <label htmlFor={`edit-account-name-${account.id}`}>名称</label>
+                          <input
+                            id={`edit-account-name-${account.id}`}
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                          />
+                        </div>
+                        {(fieldsByCategory[account.categoryId] ?? []).map((field) => (
+                          <div className="form-row" key={field.id}>
+                            <label htmlFor={`edit-account-field-${field.id}`}>{field.label}</label>
+                            <input
+                              id={`edit-account-field-${field.id}`}
+                              value={editFields[field.key] ?? ''}
+                              onChange={(e) =>
+                                setEditFields((current) => ({
+                                  ...current,
+                                  [field.key]: e.target.value,
+                                }))
+                              }
+                            />
+                          </div>
+                        ))}
+                        {relations
+                          .filter((rel) => rel.fromCategoryId === account.categoryId)
+                          .map((rel) => {
+                            const targets = accounts.filter(
+                              (candidate) => candidate.categoryId === rel.toCategoryId,
+                            )
+                            if (rel.fromCardinality === 'one') {
+                              return (
+                                <div className="form-row" key={rel.id}>
+                                  <label htmlFor={`edit-account-link-${rel.id}`}>
+                                    {rel.name}
+                                  </label>
+                                  <select
+                                    id={`edit-account-link-${rel.id}`}
+                                    value={editLinks[rel.id]?.[0] ?? ''}
+                                    onChange={(e) =>
+                                      setEditLinks((current) => ({
+                                        ...current,
+                                        [rel.id]: e.target.value ? [e.target.value] : [],
+                                      }))
+                                    }
+                                  >
+                                    <option value="">不关联</option>
+                                    {targets.map((target) => (
+                                      <option key={target.id} value={target.id}>
+                                        {target.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              )
+                            }
+                            return (
+                              <fieldset className="link-group" key={rel.id}>
+                                <legend>{rel.name}</legend>
+                                {targets.map((target) => (
+                                  <label className="checkbox-label" key={target.id}>
+                                    <input
+                                      type="checkbox"
+                                      checked={(editLinks[rel.id] ?? []).includes(target.id)}
+                                      onChange={(e) =>
+                                        toggleEditLinkTarget(rel.id, target.id, e.target.checked)
+                                      }
+                                    />
+                                    {target.name}
+                                  </label>
+                                ))}
+                                {targets.length === 0 && (
+                                  <span className="empty-hint">暂无可选账号</span>
+                                )}
+                              </fieldset>
+                            )
+                          })}
+                        <div className="inline-actions">
+                          <button type="submit">保存</button>
+                          <button type="button" onClick={cancelEditAccount}>
+                            取消
+                          </button>
+                        </div>
+                      </form>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>

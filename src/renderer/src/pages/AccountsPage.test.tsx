@@ -111,6 +111,7 @@ function stubWorkbench(data: StubData = {}) {
             toCardinality: Cardinality
           }): Promise<CategoryRelation> => ({ id: 'rel-new', ...input }),
         ),
+      update: vi.fn().mockResolvedValue(undefined),
       remove: vi.fn().mockResolvedValue(undefined),
     },
     accounts: {
@@ -153,6 +154,7 @@ function stubWorkbench(data: StubData = {}) {
       datasets: vi.fn().mockResolvedValue([]),
       queryDataset: vi.fn(),
       listRawFiles: vi.fn().mockResolvedValue([]),
+      revealRawFile: vi.fn().mockResolvedValue(undefined),
     },
     statistics: {
       items: vi.fn().mockResolvedValue([]),
@@ -531,6 +533,136 @@ describe('AccountsPage', () => {
         fields: {},
         links: { rel2: ['acc-alipay-1', 'acc-alipay-2'] },
       }),
+    )
+  })
+
+  it('edits an account inline with prefilled name, fields and links, then saves through the account API', async () => {
+    const alipayCategory: Category = {
+      id: 'cat-alipay',
+      name: '店铺支付宝',
+      profilePrefix: 'alipay',
+      sortOrder: 3,
+    }
+    const storeField: CategoryField = {
+      id: 'f-store',
+      categoryId: 'cat-store',
+      key: 'shop_name',
+      label: '店铺名',
+      sortOrder: 1,
+    }
+    const storeRelation: CategoryRelation = {
+      id: 'rel1',
+      name: '店铺-店铺支付宝',
+      fromCategoryId: 'cat-store',
+      toCategoryId: 'cat-alipay',
+      fromCardinality: 'one',
+      toCardinality: 'one',
+    }
+    const storeAccount: Account = {
+      ...ACCOUNTS[0],
+      id: 'acc-store',
+      categoryId: 'cat-store',
+      name: '店铺一号',
+      profileDirName: 'store-acct-222222',
+      fields: { shop_name: '旧店名' },
+      links: { rel1: ['acc-alipay-1'] },
+    }
+    const alipayOne: Account = {
+      ...ACCOUNTS[0],
+      id: 'acc-alipay-1',
+      categoryId: 'cat-alipay',
+      name: '支付宝一号',
+      profileDirName: 'alipay-acct-333331',
+    }
+    const alipayTwo: Account = {
+      ...ACCOUNTS[0],
+      id: 'acc-alipay-2',
+      categoryId: 'cat-alipay',
+      name: '支付宝二号',
+      profileDirName: 'alipay-acct-333332',
+    }
+    const api = stubWorkbench({
+      categories: [...CATEGORIES, alipayCategory],
+      fieldsByCategory: { 'cat-store': [storeField] },
+      relations: [storeRelation],
+      accounts: [ACCOUNTS[0], storeAccount, alipayOne, alipayTwo],
+    })
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+
+    const nameCell = await screen.findByText('店铺一号')
+    const row = nameCell.closest('tr')!
+    await user.click(within(row).getByRole('button', { name: '编辑' }))
+
+    const form = screen.getByRole('form', { name: '编辑账号' })
+    expect(within(form).getByLabelText('名称')).toHaveValue('店铺一号')
+    expect(within(form).getByLabelText('店铺名')).toHaveValue('旧店名')
+    expect(within(form).getByLabelText('店铺-店铺支付宝')).toHaveValue('acc-alipay-1')
+
+    const nameInput = within(form).getByLabelText('名称')
+    await user.clear(nameInput)
+    await user.type(nameInput, '店铺一号改')
+    const fieldInput = within(form).getByLabelText('店铺名')
+    await user.clear(fieldInput)
+    await user.type(fieldInput, '新店名')
+    await user.selectOptions(within(form).getByLabelText('店铺-店铺支付宝'), 'acc-alipay-2')
+    const listCallsBefore = api.accounts.list.mock.calls.length
+    await user.click(within(form).getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(api.accounts.rename).toHaveBeenCalledWith('acc-store', '店铺一号改'),
+    )
+    expect(api.accounts.updateFields).toHaveBeenCalledWith('acc-store', { shop_name: '新店名' })
+    expect(api.accounts.setLinks).toHaveBeenCalledWith('acc-store', 'rel1', ['acc-alipay-2'])
+    await waitFor(() =>
+      expect(screen.queryByRole('form', { name: '编辑账号' })).not.toBeInTheDocument(),
+    )
+    await waitFor(() => expect(api.accounts.list.mock.calls.length).toBeGreaterThan(listCallsBefore))
+  })
+
+  it('closes the account edit form on cancel without calling the API', async () => {
+    const api = stubWorkbench()
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+
+    const nameCell = await screen.findByText('聚水潭一号')
+    await user.click(within(nameCell.closest('tr')!).getByRole('button', { name: '编辑' }))
+    const form = screen.getByRole('form', { name: '编辑账号' })
+    await user.click(within(form).getByRole('button', { name: '取消' }))
+
+    expect(screen.queryByRole('form', { name: '编辑账号' })).not.toBeInTheDocument()
+    expect(api.accounts.rename).not.toHaveBeenCalled()
+    expect(api.accounts.updateFields).not.toHaveBeenCalled()
+    expect(api.accounts.setLinks).not.toHaveBeenCalled()
+  })
+
+  it('updates a relation inline and reloads', async () => {
+    const api = stubWorkbench()
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+
+    await user.click(await screen.findByRole('button', { name: '店铺' }))
+    const relationRow = (await screen.findByText('店铺-店铺支付宝')).closest('li')!
+    const nameInput = within(relationRow).getByLabelText('名称')
+    expect(nameInput).toHaveValue('店铺-店铺支付宝')
+    expect(within(relationRow).getByLabelText('我方基数')).toHaveValue('one')
+    expect(within(relationRow).getByLabelText('对方基数')).toHaveValue('one')
+
+    await user.clear(nameInput)
+    await user.type(nameInput, '店铺-支付宝')
+    await user.selectOptions(within(relationRow).getByLabelText('对方基数'), 'many')
+    const listCallsBefore = api.relations.list.mock.calls.length
+    await user.click(within(relationRow).getByRole('button', { name: '保存' }))
+
+    await waitFor(() =>
+      expect(api.relations.update).toHaveBeenCalledWith('rel1', {
+        name: '店铺-支付宝',
+        fromCardinality: 'one',
+        toCardinality: 'many',
+      }),
+    )
+    await waitFor(() =>
+      expect(api.relations.list.mock.calls.length).toBeGreaterThan(listCallsBefore),
     )
   })
 })

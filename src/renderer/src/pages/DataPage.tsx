@@ -11,6 +11,7 @@ import type {
   CollectionRun,
 } from '../../../core/collection/runner'
 import { formatCents } from '../../../core/money'
+import { formatDateTime } from '../utils'
 
 type TabKey = 'datasets' | 'rawFiles' | 'batches'
 
@@ -42,7 +43,7 @@ function errorMessage(err: unknown): string {
 
 function formatTime(iso: string | null): string {
   if (!iso) return ''
-  return iso.replace('T', ' ').slice(0, 19)
+  return formatDateTime(iso)
 }
 
 function baseName(path: string): string {
@@ -333,6 +334,15 @@ function RawFilesView(): JSX.Element {
     }
   }, [])
 
+  const handleReveal = async (id: string): Promise<void> => {
+    setError(null)
+    try {
+      await window.workbench.data.revealRawFile(id)
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err))
+    }
+  }
+
   return (
     <>
       {error && (
@@ -355,6 +365,7 @@ function RawFilesView(): JSX.Element {
                 <th>采集时间</th>
                 <th>版本</th>
                 <th>解析状态</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -374,6 +385,11 @@ function RawFilesView(): JSX.Element {
                     <span className={`badge parse-status-${file.parseStatus}`}>
                       {PARSE_STATUS_LABELS[file.parseStatus]}
                     </span>
+                  </td>
+                  <td className="row-actions">
+                    <button type="button" onClick={() => void handleReveal(file.id)}>
+                      在文件夹中显示
+                    </button>
                   </td>
                 </tr>
               ))}

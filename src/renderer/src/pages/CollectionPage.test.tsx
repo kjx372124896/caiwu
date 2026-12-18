@@ -13,7 +13,7 @@ import type {
   CollectionRun,
 } from '../../../core/collection/runner'
 import type { CollectionItemInfo } from '../../../core/collection/types'
-import { lastMonth } from '../utils'
+import { formatDateTime, lastMonth } from '../utils'
 import CollectionPage from './CollectionPage'
 
 const CATEGORIES: Category[] = [
@@ -532,8 +532,8 @@ describe('CollectionPage', () => {
     const batchButton = await within(history).findByRole('button', { name: 'b1' })
     const row = batchButton.closest('tr')!
     expect(row).toHaveTextContent('2026-11')
-    expect(row).toHaveTextContent('2026-12-18 10:00:00')
-    expect(row).toHaveTextContent('2026-12-18 10:02:00')
+    expect(row).toHaveTextContent(formatDateTime(BATCH_SUMMARIES[0].startedAt))
+    expect(row).toHaveTextContent(formatDateTime(BATCH_SUMMARIES[0].finishedAt!))
     expect(row).toHaveTextContent('5')
 
     fireEvent.click(batchButton)

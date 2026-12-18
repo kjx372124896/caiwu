@@ -8,7 +8,7 @@ import type {
   CollectionRun,
 } from '../../../core/collection/runner'
 import type { CollectionItemInfo, ParamField } from '../../../core/collection/types'
-import { lastMonth } from '../utils'
+import { formatDateTime, lastMonth } from '../utils'
 
 const RUN_STATUS_LABELS: Record<CollectionRun['status'], string> = {
   queued: '排队',
@@ -33,7 +33,7 @@ function errorMessage(err: unknown): string {
 
 function formatTime(iso: string | null): string {
   if (!iso) return ''
-  return iso.replace('T', ' ').slice(0, 19)
+  return formatDateTime(iso)
 }
 
 function formatRowCounts(counts: Record<string, number>): string {

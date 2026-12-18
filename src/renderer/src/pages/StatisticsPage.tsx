@@ -301,6 +301,8 @@ export default function StatisticsPage(): JSX.Element {
 
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
+  const periodRef = useRef(period)
+  periodRef.current = period
 
   const fetchLatest = async (
     itemList: StatItemInfo[],
@@ -316,7 +318,13 @@ export default function StatisticsPage(): JSX.Element {
       const results = await Promise.all(
         targets.map((item) => window.workbench.statistics.latest(item.id, targetPeriod)),
       )
-      if (!mountedRef.current || seq !== requestSeqRef.current) return
+      if (
+        !mountedRef.current ||
+        seq !== requestSeqRef.current ||
+        targetPeriod !== periodRef.current
+      ) {
+        return
+      }
       const next: Record<string, LatestStatRun | null> = {}
       targets.forEach((item, index) => {
         next[item.id] = results[index] ?? null
@@ -324,7 +332,11 @@ export default function StatisticsPage(): JSX.Element {
       setLatestByItem(next)
       setLatestLoaded(true)
     } catch (err) {
-      if (mountedRef.current && seq === requestSeqRef.current) {
+      if (
+        mountedRef.current &&
+        seq === requestSeqRef.current &&
+        targetPeriod === periodRef.current
+      ) {
         setError(errorMessage(err))
         setLatestLoaded(true)
       }
@@ -333,8 +345,15 @@ export default function StatisticsPage(): JSX.Element {
 
   const reloadItem = async (itemId: string): Promise<void> => {
     const seq = requestSeqRef.current
-    const result = await window.workbench.statistics.latest(itemId, period)
-    if (!mountedRef.current || seq !== requestSeqRef.current) return
+    const targetPeriod = periodRef.current
+    const result = await window.workbench.statistics.latest(itemId, targetPeriod)
+    if (
+      !mountedRef.current ||
+      seq !== requestSeqRef.current ||
+      targetPeriod !== periodRef.current
+    ) {
+      return
+    }
     setLatestByItem((current) => ({ ...current, [itemId]: result ?? null }))
   }
 
@@ -367,6 +386,9 @@ export default function StatisticsPage(): JSX.Element {
 
   useEffect(() => {
     if (!metaLoaded) return
+    // 账期变化时先清空旧结果，避免新账期下短暂显示旧账期数据。
+    setLatestByItem({})
+    setLatestLoaded(false)
     void fetchLatest(items, bindings, period)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metaLoaded, period])
