@@ -1,0 +1,384 @@
+import { randomUUID } from 'node:crypto'
+import { type Db, transaction } from '../db/database'
+import { DIR_NAME_RE } from '../profiles/dirs'
+
+export interface Category {
+  id: string
+  name: string
+  profilePrefix: string
+  sortOrder: number
+}
+
+export interface CategoryField {
+  id: string
+  categoryId: string
+  key: string
+  label: string
+  sortOrder: number
+}
+
+export type Cardinality = 'one' | 'many'
+
+export interface CategoryRelation {
+  id: string
+  name: string
+  fromCategoryId: string
+  toCategoryId: string
+  fromCardinality: Cardinality
+  toCardinality: Cardinality
+}
+
+export interface CategoryService {
+  list(): Category[]
+  get(id: string): Category
+  create(input: { name: string; profilePrefix?: string }): Category
+  rename(id: string, name: string): void
+  updateProfilePrefix(id: string, prefix: string): void
+  remove(id: string): void
+  fields: {
+    listByCategory(categoryId: string): CategoryField[]
+    create(categoryId: string, input: { key: string; label: string }): CategoryField
+    update(id: string, input: { label: string }): void
+    remove(id: string): void
+  }
+  relations: {
+    list(): CategoryRelation[]
+    create(input: {
+      name: string
+      fromCategoryId: string
+      toCategoryId: string
+      fromCardinality: Cardinality
+      toCardinality: Cardinality
+    }): CategoryRelation
+    remove(id: string): void
+  }
+}
+
+const FIELD_KEY_RE = /^[a-z][a-z0-9_]*$/
+const CARDINALITIES: ReadonlySet<string> = new Set<Cardinality>(['one', 'many'])
+const DEFAULT_PROFILE_PREFIX = 'acct'
+
+interface CategoryRow {
+  id: string
+  name: string
+  profile_prefix: string
+  sort_order: number
+}
+
+interface FieldRow {
+  id: string
+  category_id: string
+  key: string
+  label: string
+  sort_order: number
+}
+
+interface RelationRow {
+  id: string
+  name: string
+  from_category_id: string
+  to_category_id: string
+  from_cardinality: string
+  to_cardinality: string
+}
+
+const CATEGORY_COLUMNS = 'id, name, profile_prefix, sort_order'
+const FIELD_COLUMNS = 'id, category_id, key, label, sort_order'
+const RELATION_COLUMNS = 'id, name, from_category_id, to_category_id, from_cardinality, to_cardinality'
+
+function mapCategory(row: CategoryRow): Category {
+  return {
+    id: row.id,
+    name: row.name,
+    profilePrefix: row.profile_prefix,
+    sortOrder: Number(row.sort_order),
+  }
+}
+
+function mapField(row: FieldRow): CategoryField {
+  return {
+    id: row.id,
+    categoryId: row.category_id,
+    key: row.key,
+    label: row.label,
+    sortOrder: Number(row.sort_order),
+  }
+}
+
+function mapRelation(row: RelationRow): CategoryRelation {
+  return {
+    id: row.id,
+    name: row.name,
+    fromCategoryId: row.from_category_id,
+    toCategoryId: row.to_category_id,
+    fromCardinality: row.from_cardinality as Cardinality,
+    toCardinality: row.to_cardinality as Cardinality,
+  }
+}
+
+function cleanCategoryName(raw: string): string {
+  const name = raw.trim()
+  if (!name) throw new Error('分类名称不能为空')
+  return name
+}
+
+function cleanProfilePrefix(raw: string): string {
+  const prefix = raw.trim().toLowerCase()
+  if (!DIR_NAME_RE.test(prefix)) {
+    throw new Error(
+      `环境目录前缀不合法：${JSON.stringify(raw)}（需以小写字母或数字开头，仅含小写字母、数字、连字符）`,
+    )
+  }
+  return prefix
+}
+
+export function createCategoryService(
+  db: Db,
+  deps?: { now?: () => Date; newId?: () => string },
+): CategoryService {
+  const now = deps?.now ?? (() => new Date())
+  const newId = deps?.newId ?? randomUUID
+
+  const get = (id: string): Category => {
+    const row = db
+      .prepare(`SELECT ${CATEGORY_COLUMNS} FROM account_categories WHERE id = ?`)
+      .get(id) as unknown as CategoryRow | undefined
+    if (!row) throw new Error(`分类不存在：${id}`)
+    return mapCategory(row)
+  }
+
+  const list = (): Category[] => {
+    const rows = db
+      .prepare(`SELECT ${CATEGORY_COLUMNS} FROM account_categories ORDER BY sort_order, name`)
+      .all() as unknown as CategoryRow[]
+    return rows.map(mapCategory)
+  }
+
+  const assertCategoryNameFree = (name: string, exceptId?: string): void => {
+    const existing = db.prepare('SELECT id FROM account_categories WHERE name = ?').get(name) as unknown as
+      | { id: string }
+      | undefined
+    if (existing && existing.id !== exceptId) throw new Error(`分类名称已存在：${name}`)
+  }
+
+  const requireCategory = (id: string): void => {
+    const found = db.prepare('SELECT id FROM account_categories WHERE id = ?').get(id)
+    if (!found) throw new Error(`分类不存在：${id}`)
+  }
+
+  const requireField = (id: string): void => {
+    const found = db.prepare('SELECT id FROM category_fields WHERE id = ?').get(id)
+    if (!found) throw new Error(`字段不存在：${id}`)
+  }
+
+  const create = (input: { name: string; profilePrefix?: string }): Category => {
+    const name = cleanCategoryName(input.name)
+    const profilePrefix = cleanProfilePrefix(
+      input.profilePrefix === undefined ? DEFAULT_PROFILE_PREFIX : input.profilePrefix,
+    )
+    const id = newId()
+    const ts = now().toISOString()
+    const sortOrder = transaction(db, () => {
+      assertCategoryNameFree(name)
+      const row = db
+        .prepare('SELECT COALESCE(MAX(sort_order), 0) AS max_order FROM account_categories')
+        .get() as unknown as { max_order: number }
+      const order = Number(row.max_order) + 1
+      db.prepare(
+        `INSERT INTO account_categories (id, name, profile_prefix, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(id, name, profilePrefix, order, ts, ts)
+      return order
+    })
+    return { id, name, profilePrefix, sortOrder }
+  }
+
+  const rename = (id: string, rawName: string): void => {
+    const name = cleanCategoryName(rawName)
+    const ts = now().toISOString()
+    transaction(db, () => {
+      requireCategory(id)
+      assertCategoryNameFree(name, id)
+      db.prepare('UPDATE account_categories SET name = ?, updated_at = ? WHERE id = ?').run(name, ts, id)
+    })
+  }
+
+  const updateProfilePrefix = (id: string, prefix: string): void => {
+    const profilePrefix = cleanProfilePrefix(prefix)
+    const ts = now().toISOString()
+    transaction(db, () => {
+      requireCategory(id)
+      db.prepare('UPDATE account_categories SET profile_prefix = ?, updated_at = ? WHERE id = ?').run(
+        profilePrefix,
+        ts,
+        id,
+      )
+    })
+  }
+
+  const remove = (id: string): void => {
+    transaction(db, () => {
+      requireCategory(id)
+      const accounts = db
+        .prepare('SELECT COUNT(*) AS n FROM accounts WHERE category_id = ?')
+        .get(id) as unknown as { n: number }
+      if (Number(accounts.n) > 0) throw new Error('该分类下仍有账号，请先删除或转移账号')
+
+      const relations = db
+        .prepare(
+          'SELECT COUNT(*) AS n FROM category_relations WHERE from_category_id = ? OR to_category_id = ?',
+        )
+        .get(id, id) as unknown as { n: number }
+      if (Number(relations.n) > 0) throw new Error('该分类仍被关联引用，请先删除相关关联')
+
+      const collectionBindings = db
+        .prepare('SELECT COUNT(*) AS n FROM collection_bindings WHERE category_id = ?')
+        .get(id) as unknown as { n: number }
+      const statBindings = db
+        .prepare('SELECT COUNT(*) AS n FROM stat_bindings WHERE store_category_id = ?')
+        .get(id) as unknown as { n: number }
+      if (Number(collectionBindings.n) > 0 || Number(statBindings.n) > 0) {
+        throw new Error('该分类仍被采集项或统计项绑定，请先解除绑定')
+      }
+
+      db.prepare(
+        'DELETE FROM account_field_values WHERE field_id IN (SELECT id FROM category_fields WHERE category_id = ?)',
+      ).run(id)
+      db.prepare('DELETE FROM category_fields WHERE category_id = ?').run(id)
+      db.prepare('DELETE FROM account_categories WHERE id = ?').run(id)
+    })
+  }
+
+  const fields: CategoryService['fields'] = {
+    listByCategory(categoryId: string): CategoryField[] {
+      const rows = db
+        .prepare(
+          `SELECT ${FIELD_COLUMNS} FROM category_fields WHERE category_id = ? ORDER BY sort_order, key`,
+        )
+        .all(categoryId) as unknown as FieldRow[]
+      return rows.map(mapField)
+    },
+
+    create(categoryId: string, input: { key: string; label: string }): CategoryField {
+      const key = input.key.trim()
+      if (!FIELD_KEY_RE.test(key)) {
+        throw new Error(`字段 key 不合法：${JSON.stringify(input.key)}（需以小写字母开头，仅含小写字母、数字、下划线）`)
+      }
+      const label = input.label.trim()
+      if (!label) throw new Error('字段标签不能为空')
+      const id = newId()
+      const sortOrder = transaction(db, () => {
+        requireCategory(categoryId)
+        const duplicate = db
+          .prepare('SELECT id FROM category_fields WHERE category_id = ? AND key = ?')
+          .get(categoryId, key)
+        if (duplicate) throw new Error(`字段 key 已存在：${key}`)
+        const row = db
+          .prepare(
+            'SELECT COALESCE(MAX(sort_order), 0) AS max_order FROM category_fields WHERE category_id = ?',
+          )
+          .get(categoryId) as unknown as { max_order: number }
+        const order = Number(row.max_order) + 1
+        db.prepare(
+          `INSERT INTO category_fields (id, category_id, key, label, sort_order)
+           VALUES (?, ?, ?, ?, ?)`,
+        ).run(id, categoryId, key, label, order)
+        return order
+      })
+      return { id, categoryId, key, label, sortOrder }
+    },
+
+    update(id: string, input: { label: string }): void {
+      const label = input.label.trim()
+      if (!label) throw new Error('字段标签不能为空')
+      transaction(db, () => {
+        requireField(id)
+        db.prepare('UPDATE category_fields SET label = ? WHERE id = ?').run(label, id)
+      })
+    },
+
+    remove(id: string): void {
+      transaction(db, () => {
+        requireField(id)
+        db.prepare('DELETE FROM account_field_values WHERE field_id = ?').run(id)
+        db.prepare('DELETE FROM category_fields WHERE id = ?').run(id)
+      })
+    },
+  }
+
+  const relations: CategoryService['relations'] = {
+    list(): CategoryRelation[] {
+      const rows = db
+        .prepare(`SELECT ${RELATION_COLUMNS} FROM category_relations ORDER BY created_at, rowid`)
+        .all() as unknown as RelationRow[]
+      return rows.map(mapRelation)
+    },
+
+    create(input: {
+      name: string
+      fromCategoryId: string
+      toCategoryId: string
+      fromCardinality: Cardinality
+      toCardinality: Cardinality
+    }): CategoryRelation {
+      const id = newId()
+      const ts = now().toISOString()
+      transaction(db, () => {
+        requireCategory(input.fromCategoryId)
+        requireCategory(input.toCategoryId)
+        if (input.fromCategoryId === input.toCategoryId) {
+          throw new Error('关联两端的分类不能是同一分类')
+        }
+        if (!CARDINALITIES.has(input.fromCardinality)) {
+          throw new Error(`关联基数不合法：${JSON.stringify(input.fromCardinality)}（只接受 one 或 many）`)
+        }
+        if (!CARDINALITIES.has(input.toCardinality)) {
+          throw new Error(`关联基数不合法：${JSON.stringify(input.toCardinality)}（只接受 one 或 many）`)
+        }
+        const name = input.name.trim()
+        if (!name) throw new Error('关联名称不能为空')
+        db.prepare(
+          `INSERT INTO category_relations
+             (id, name, from_category_id, to_category_id, from_cardinality, to_cardinality, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          id,
+          name,
+          input.fromCategoryId,
+          input.toCategoryId,
+          input.fromCardinality,
+          input.toCardinality,
+          ts,
+        )
+      })
+      return {
+        id,
+        name: input.name.trim(),
+        fromCategoryId: input.fromCategoryId,
+        toCategoryId: input.toCategoryId,
+        fromCardinality: input.fromCardinality,
+        toCardinality: input.toCardinality,
+      }
+    },
+
+    remove(id: string): void {
+      transaction(db, () => {
+        const found = db.prepare('SELECT id FROM category_relations WHERE id = ?').get(id)
+        if (!found) throw new Error(`关联不存在：${id}`)
+        db.prepare('DELETE FROM account_links WHERE relation_id = ?').run(id)
+        db.prepare('DELETE FROM category_relations WHERE id = ?').run(id)
+      })
+    },
+  }
+
+  return {
+    list,
+    get,
+    create,
+    rename,
+    updateProfilePrefix,
+    remove,
+    fields,
+    relations,
+  }
+}
