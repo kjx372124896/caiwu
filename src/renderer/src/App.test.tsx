@@ -111,7 +111,8 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: '数据管理' }))
     expect(screen.getByRole('heading', { name: '数据管理' })).toBeInTheDocument()
-    expect(screen.getByText('开发中')).toBeInTheDocument()
+    expect(await screen.findByText('暂无数据集')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '数据集' })).toHaveAttribute('aria-pressed', 'true')
 
     await user.click(screen.getByRole('button', { name: '财务统计' }))
     expect(screen.getByRole('heading', { name: '财务统计' })).toBeInTheDocument()

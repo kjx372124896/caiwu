@@ -2,6 +2,7 @@ import { useEffect, useState, type JSX } from 'react'
 import { APP_INFO } from '../../core/info'
 import AccountsPage from './pages/AccountsPage'
 import CollectionPage from './pages/CollectionPage'
+import DataPage from './pages/DataPage'
 
 type NavKey = 'accounts' | 'collection' | 'data' | 'statistics'
 
@@ -56,12 +57,7 @@ export function App(): JSX.Element {
       <main className="app-main">
         {active === 'accounts' && <AccountsPage />}
         {active === 'collection' && <CollectionPage />}
-        {active === 'data' && (
-          <div className="placeholder">
-            <h2>数据管理</h2>
-            <p>开发中</p>
-          </div>
-        )}
+        {active === 'data' && <DataPage />}
         {active === 'statistics' && (
           <div className="placeholder">
             <h2>财务统计</h2>

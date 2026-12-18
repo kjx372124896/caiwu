@@ -999,3 +999,149 @@ body {
   text-decoration: underline;
   cursor: pointer;
 }
+
+/* M2 data management page */
+.data-page > h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.subtabs {
+  display: flex;
+  gap: 6px;
+}
+
+.subtab {
+  padding: 6px 14px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #57606a;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.subtab:hover {
+  background: #f0f2f4;
+}
+
+.subtab.active {
+  border-color: #1a56db;
+  background: #e8f0fe;
+  color: #1a56db;
+  font-weight: 600;
+}
+
+.dataset-layout {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.dataset-list-pane,
+.dataset-result-pane {
+  min-width: 0;
+}
+
+.dataset-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dataset-item {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: #f5f6f8;
+  color: #1f2328;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dataset-item:hover {
+  background: #eef0f2;
+}
+
+.dataset-item.active {
+  border-color: #1a56db;
+  background: #e8f0fe;
+  color: #1a56db;
+  font-weight: 600;
+}
+
+.dataset-toolbar {
+  flex-wrap: wrap;
+}
+
+.dataset-toolbar input.period-input,
+.dataset-toolbar input.keyword-input {
+  padding: 6px 10px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  font-size: 14px;
+  color: #1f2328;
+  background: #ffffff;
+}
+
+.dataset-toolbar input.period-input {
+  width: 120px;
+}
+
+.dataset-toolbar input.keyword-input {
+  width: 180px;
+}
+
+.dataset-table td {
+  white-space: nowrap;
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.result-count {
+  color: #57606a;
+  font-size: 13px;
+}
+
+.pagination button {
+  padding: 5px 12px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1f2328;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.pagination button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.raw-version-current,
+.parse-status-done {
+  background: #e6f4ea;
+  color: #1e7e34;
+}
+
+.raw-version-history,
+.parse-status-pending {
+  background: #f0f2f4;
+  color: #57606a;
+}
+
+.parse-status-failed {
+  background: #fdecea;
+  color: #c5221f;
+}
