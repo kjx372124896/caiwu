@@ -156,11 +156,11 @@ CREATE TABLE collection_runs (
 CREATE TABLE jst_orders (
   id INTEGER PRIMARY KEY AUTOINCREMENT, raw_file_id TEXT NOT NULL, account_id TEXT NOT NULL, period TEXT NOT NULL,
   store_name TEXT NOT NULL, order_no TEXT NOT NULL, biz_date TEXT NOT NULL,
-  amount_cents INTEGER NOT NULL, expense_cents INTEGER NOT NULL DEFAULT 0, raw_json TEXT NOT NULL);
+  amount_cents INTEGER NOT NULL, expense_cents INTEGER NOT NULL DEFAULT 0, raw_json TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE jst_refunds (
   id INTEGER PRIMARY KEY AUTOINCREMENT, raw_file_id TEXT NOT NULL, account_id TEXT NOT NULL, period TEXT NOT NULL,
   store_name TEXT NOT NULL, order_no TEXT NOT NULL, biz_date TEXT NOT NULL,
-  amount_cents INTEGER NOT NULL, raw_json TEXT NOT NULL);
+  amount_cents INTEGER NOT NULL, raw_json TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE stat_bindings (
   stat_item_id TEXT PRIMARY KEY, store_category_id TEXT REFERENCES account_categories(id),
   enabled INTEGER NOT NULL DEFAULT 1, params_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL);
@@ -552,7 +552,7 @@ git add src/core/collection/runner.ts src/core/collection/runner.test.ts && git 
 // jstShared.ts（内部共享，导出供两个 item 与测试使用）
 export interface JstItemParams { storeColumn: string; orderNoColumn: string; dateColumn: string; amountColumn: string; expenseColumn?: string }
 export const JST_PARAM_FIELDS: ParamField[]  // storeColumn 店铺列(默认 '店铺')、orderNoColumn 订单号列(默认 '订单编号')、dateColumn 日期列(默认 '订单日期')、amountColumn 金额列(默认 '实付金额')、expenseColumn 支出列（可空）(默认 '')
-export function jstParamsSchema(requireExpense: boolean): ZodType
+export function jstParamsSchema(opts: { withExpense: boolean }): ZodType  // withExpense=true 时包含可空的 expenseColumn 参数
 export const PENDING_SCRIPT_MESSAGE = '聚水潭采集脚本尚未接入（待真实环境调试）'
 export function pendingScript(itemName: string): string
 // 返回一段在 ego-browser nodejs 中可运行或至少直接回报的脚本：console.log('__WB_RESULT__' + JSON.stringify({ status: 'failed', message: `聚水潭采集脚本尚未接入（待真实环境调试）：<itemName>`, downloads: [] }))
@@ -562,7 +562,7 @@ export const jstOrdersItem: CollectionItem
 // id 'jst-orders'；name '聚水潭-订单明细'；categoryHint '聚水潭'；
 // datasets: [{ id:'jst-orders', title:'聚水潭订单明细', itemId:'jst-orders', table:'jst_orders',
 //   columns:[{key:'store_name',label:'店铺',kind:'text'},{key:'order_no',label:'订单号',kind:'text'},{key:'biz_date',label:'业务日期',kind:'date'},{key:'amount_cents',label:'金额',kind:'money'},{key:'expense_cents',label:'支出',kind:'money'}] }]
-// paramFields = JST_PARAM_FIELDS；paramsSchema = jstParamsSchema(false)
+// paramFields = JST_PARAM_FIELDS；paramsSchema = jstParamsSchema({ withExpense: true })
 // parse: 读 rawFile.path → readSheetRows → 用参数构造 JstColumnMapping（空字符串字段视为未提供，expenseColumn 空则省略）调 parseJstRows → rows 形如
 //   { store_name: record.storeName, order_no: record.orderNo, biz_date: record.bizDate, amount_cents: record.amountCents, expense_cents: record.expenseCents, raw_json: JSON.stringify(record.raw) }
 // errors 原样带出（rowNumber 为 Excel 行号）。表头/列映射校验失败（缺列、必填列空）直接 throw 中文错误（消息与 M1 importJst.ts 相同：`列映射必填项不能为空：…`、`表头为空，无法导入：…`、`列映射中的列不存在于表头：…`）。
@@ -571,7 +571,7 @@ export const jstOrdersItem: CollectionItem
 export const jstRefundsItem: CollectionItem
 // id 'jst-refunds'；name '聚水潭-售后明细'；categoryHint '聚水潭'；
 // dataset 表 jst_refunds，columns: store_name 店铺、order_no 订单号、biz_date 业务日期、amount_cents 退款金额(money)
-// paramsSchema = jstParamsSchema(true)（expenseColumn 可空且不使用）；parse 产出 { store_name, order_no, biz_date, amount_cents, raw_json }
+// paramsSchema = jstParamsSchema({ withExpense: false })（无 expenseColumn 参数）；parse 产出 { store_name, order_no, biz_date, amount_cents, raw_json }
 
 // items/index.ts
 export const BUILTIN_COLLECTION_ITEMS: CollectionItem[] = [jstOrdersItem, jstRefundsItem]
