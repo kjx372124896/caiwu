@@ -1,7 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { readSheetRows } from './sheet'
 
@@ -83,6 +85,65 @@ describe('readSheetRows', () => {
     // Must reflect the Excel wall-clock time independent of the machine timezone.
     expect(await readSheetRows(file)).toEqual([
       { 店铺: '联调店', 时间: '2026-11-03 21:30:00', 启用: 'TRUE', 公式: '联调店!', 富文本: '富文本' },
+    ])
+  })
+
+  async function rewriteZipEntry(entryName: string, transform: (xml: string) => string): Promise<void> {
+    const zip = await JSZip.loadAsync(await readFile(file))
+    const entry = zip.file(entryName)
+    if (!entry) throw new Error(`missing entry ${entryName}`)
+    zip.file(entryName, transform(await entry.async('string')))
+    await writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }))
+  }
+
+  it('reads strings stored as CDATA in sharedStrings.xml', async () => {
+    await writeWorkbook((wb) => {
+      const ws = wb.addWorksheet('订单')
+      ws.addRow(['内部订单号', '店铺', '金额', '备注'])
+      ws.addRow(['TB001', '联调店', 12.5, 'A&B<C>D'])
+    })
+    // Wrap every shared string in CDATA, decoding the XML entities ExcelJS wrote
+    // so the CDATA holds the raw text (as 聚水潭's exporter does).
+    await rewriteZipEntry('xl/sharedStrings.xml', (xml) =>
+      xml.replace(/<t([^>]*)>([\s\S]*?)<\/t>/g, (_match, attrs: string, text: string) => {
+        const raw = text
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&apos;/g, "'")
+          .replace(/&amp;/g, '&')
+        return `<t${attrs}><![CDATA[${raw}]]></t>`
+      }),
+    )
+
+    expect(await readSheetRows(file)).toEqual([{ 内部订单号: 'TB001', 店铺: '联调店', 金额: 12.5, 备注: 'A&B<C>D' }])
+  })
+
+  it('reads inlineStr cells whose text is wrapped in CDATA', async () => {
+    await writeWorkbook((wb) => {
+      const ws = wb.addWorksheet('订单')
+      ws.addRow(['placeholder'])
+      ws.addRow(['placeholder'])
+    })
+    const sheetData =
+      '<sheetData>' +
+      '<row r="1">' +
+      '<c r="A1" t="inlineStr"><is><t><![CDATA[内部订单号]]></t></is></c>' +
+      '<c r="B1" t="inlineStr"><is><t><![CDATA[店铺]]></t></is></c>' +
+      '<c r="C1" t="inlineStr"><is><t><![CDATA[备注]]></t></is></c>' +
+      '</row>' +
+      '<row r="2">' +
+      '<c r="A2" t="inlineStr"><is><t><![CDATA[TB&001]]></t></is></c>' +
+      '<c r="B2" t="inlineStr"><is><t><![CDATA[联调店旗舰店]]></t></is></c>' +
+      '<c r="C2" t="inlineStr"><is><t><![CDATA[A&B<C>D]]></t></is></c>' +
+      '</row>' +
+      '</sheetData>'
+    await rewriteZipEntry('xl/worksheets/sheet1.xml', (xml) =>
+      xml.replace(/<sheetData>[\s\S]*?<\/sheetData>/, sheetData),
+    )
+
+    expect(await readSheetRows(file)).toEqual([
+      { 内部订单号: 'TB&001', 店铺: '联调店旗舰店', 备注: 'A&B<C>D' },
     ])
   })
 })

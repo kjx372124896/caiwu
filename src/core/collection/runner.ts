@@ -1,16 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { type Db, transaction } from '../db/database'
-import type { DatasetDef } from '../data/datasets'
 import { importRawFile, type RawFile } from '../imports/rawFiles'
+import { type CellValue, readSheetRows } from '../imports/sheet'
+import { parseExportFields } from './items/jstExportConfig'
 import type { CollectionRegistry } from './registry'
-import type {
-  CollectionItem,
-  ParsedOutput,
-  ScriptContext,
-  ScriptResult,
-} from './types'
+import { parseJsonRows, writeCollectionRows } from './tables'
+import type { CollectionItem, ScriptContext, ScriptResult } from './types'
 
 export interface CollectionBinding {
   itemId: string
@@ -68,6 +65,8 @@ export interface CollectionRunner {
     },
   ): CollectionBinding
   run(input: { period: string }): Promise<{ batchId: string }>
+  runItem(itemId: string, input: { period: string }): Promise<{ batchId: string }>
+  latestRuns(): Record<string, CollectionRun | null>
   getBatch(batchId: string): CollectionBatch
   listBatches(limit?: number): CollectionBatchSummary[]
   retryRun(runId: string): Promise<{ runId: string }>
@@ -76,7 +75,6 @@ export interface CollectionRunner {
 }
 
 const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
-const IDENT_RE = /^[a-z][a-z0-9_]*$/
 const MAX_LOG_LENGTH = 20000
 
 const RUN_COLUMNS =
@@ -127,8 +125,6 @@ interface QueueEntry {
   account: AccountRow
   params: Record<string, unknown>
 }
-
-type SqliteValue = string | number | bigint | null | Uint8Array
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -201,20 +197,6 @@ function parseParseErrors(text: string): { rowNumber?: number; message: string }
   } catch {
     return []
   }
-}
-
-function toSqliteValue(value: unknown): SqliteValue {
-  if (value === undefined || value === null) return null
-  if (typeof value === 'boolean') return value ? 1 : 0
-  if (
-    typeof value === 'string' ||
-    typeof value === 'number' ||
-    typeof value === 'bigint' ||
-    value instanceof Uint8Array
-  ) {
-    return value
-  }
-  return JSON.stringify(value)
 }
 
 function buildLog(lines: string[], message: string): string {
@@ -527,7 +509,7 @@ export function createCollectionRunner(
     )
   }
 
-  const ingestParsed = async (
+  const ingestDownload = async (
     item: CollectionItem,
     rawFile: RawFile,
     period: string,
@@ -540,83 +522,74 @@ export function createCollectionRunner(
     const markFailed = () => {
       db.prepare("UPDATE raw_files SET parse_status = 'failed' WHERE id = ?").run(rawFile.id)
     }
-    if (!item.parse) {
-      db.prepare("UPDATE raw_files SET parse_status = 'done' WHERE id = ?").run(rawFile.id)
-      return null
-    }
 
-    let parsed: ParsedOutput
-    try {
-      parsed = await item.parse({
-        rawFile,
-        period,
-        accountId,
-        params,
-        log: (msg: string) => logLines.push(msg),
-      })
-    } catch (err) {
-      markFailed()
-      return `解析失败：${errorMessage(err)}`
-    }
-
-    const output: ParsedOutput = parsed ?? { rows: [], errors: [] }
-    const errors = Array.isArray(output.errors) ? output.errors : []
-    parseErrors.push(...errors)
-    for (const error of errors) {
-      logLines.push(
-        typeof error.rowNumber === 'number' ? `第 ${error.rowNumber} 行：${error.message}` : error.message,
-      )
-    }
-
-    const known: { def: DatasetDef; rows: Record<string, unknown>[] }[] = []
-    for (const datasetOut of Array.isArray(output.rows) ? output.rows : []) {
-      const def = item.datasets.find((candidate) => candidate.id === datasetOut.datasetId)
-      if (!def) {
-        logLines.push(`未知数据集：${datasetOut.datasetId}`)
-        continue
+    const ext = extname(rawFile.path).toLowerCase()
+    let rows: Record<string, unknown>[]
+    if (ext === '.json') {
+      let text: string
+      try {
+        text = readFileSync(rawFile.path, 'utf8')
+      } catch (err) {
+        markFailed()
+        return `解析失败：无法读取文件：${errorMessage(err)}`
       }
-      known.push({
-        def,
-        rows: Array.isArray(datasetOut.rows) ? (datasetOut.rows as Record<string, unknown>[]) : [],
-      })
+
+      let parsed: ReturnType<typeof parseJsonRows>
+      try {
+        parsed = parseJsonRows(text)
+      } catch (err) {
+        markFailed()
+        return `解析失败：${errorMessage(err)}`
+      }
+
+      parseErrors.push(...parsed.errors)
+      for (const error of parsed.errors) {
+        logLines.push(`第 ${error.rowNumber} 行：${error.message}`)
+      }
+      rows = parsed.rows
+    } else if (ext === '.xlsx') {
+      try {
+        const sheetRows: Record<string, CellValue>[] = await readSheetRows(rawFile.path)
+        rows = sheetRows.filter((row) => Object.values(row).some((value) => value !== null))
+      } catch (err) {
+        markFailed()
+        return `解析失败：${errorMessage(err)}`
+      }
+      // 兜底校验：采集项配置了 exportFields 时，导出文件的表头必须覆盖全部配置字段，
+      // 防止把无关导出文件/字段模板不一致的文件静默入库。
+      if (item.paramFields.some((field) => field.key === 'exportFields') && rows.length > 0) {
+        const expectedFields = parseExportFields(
+          typeof params.exportFields === 'string' ? params.exportFields : '',
+        )
+        const headerKeys = Object.keys(rows[0] ?? {})
+        const missing = expectedFields.filter((field) => !headerKeys.includes(field))
+        if (missing.length > 0) {
+          markFailed()
+          return `解析失败：导出文件列与配置的导出字段不一致：缺少 ${missing.join('、')}`
+        }
+      }
+    } else {
+      markFailed()
+      return `解析失败：不支持的文件格式：${ext || '未知'}`
     }
 
     try {
-      transaction(db, () => {
-        for (const { def, rows } of known) {
-          if (!IDENT_RE.test(def.table)) throw new Error(`数据表名不合法：${def.table}`)
-          for (const column of def.columns) {
-            if (!IDENT_RE.test(column.key)) throw new Error(`列名不合法：${column.key}`)
-          }
-          db.prepare(`DELETE FROM "${def.table}" WHERE raw_file_id = ?`).run(rawFile.id)
-          const columnKeys = def.columns.map((column) => column.key)
-          for (const row of rows) {
-            const rowObj = isRecord(row) ? row : {}
-            const presentKeys = columnKeys.filter((key) =>
-              Object.prototype.hasOwnProperty.call(rowObj, key),
-            )
-            const columns = ['raw_file_id', 'account_id', 'period', ...presentKeys]
-            const values: SqliteValue[] = [
-              rawFile.id,
-              accountId,
-              period,
-              ...presentKeys.map((key) => toSqliteValue(rowObj[key])),
-            ]
-            db.prepare(
-              `INSERT INTO "${def.table}" (${columns.map((c) => `"${c}"`).join(', ')})
-               VALUES (${columns.map(() => '?').join(', ')})`,
-            ).run(...values)
-          }
-        }
-        db.prepare("UPDATE raw_files SET parse_status = 'done' WHERE id = ?").run(rawFile.id)
+      const meta = writeCollectionRows(db, {
+        itemId: item.id,
+        tableName: item.tableName,
+        title: item.tableTitle,
+        rawFileId: rawFile.id,
+        accountId,
+        period,
+        rows,
+        now: now().toISOString(),
       })
+      db.prepare("UPDATE raw_files SET parse_status = 'done' WHERE id = ?").run(rawFile.id)
+      rowCounts[item.id] = (rowCounts[item.id] ?? 0) + rows.length
+      logLines.push(`数据表 ${meta.tableName} 写入 ${rows.length} 行（${meta.columns.length} 个字段）`)
     } catch (err) {
       markFailed()
       return `解析失败：${errorMessage(err)}`
-    }
-
-    for (const { def, rows } of known) {
-      rowCounts[def.id] = (rowCounts[def.id] ?? 0) + rows.length
     }
     return null
   }
@@ -696,7 +669,7 @@ export function createCollectionRunner(
               continue
             }
             rawFileIds.push(rawFile.id)
-            const parseFailure = await ingestParsed(
+            const parseFailure = await ingestDownload(
               item,
               rawFile,
               period,
@@ -776,11 +749,30 @@ export function createCollectionRunner(
     }
   }
 
-  const run: CollectionRunner['run'] = async (input) => {
-    const period = input?.period
+  const validatePeriod = (period: unknown): string => {
     if (typeof period !== 'string' || !PERIOD_RE.test(period)) {
       throw new Error(`无效的账期：${String(period)}`)
     }
+    return period
+  }
+
+  const insertQueuedRun = (
+    batchId: string,
+    item: CollectionItem,
+    account: AccountRow,
+  ): string => {
+    const runId = newId()
+    db.prepare(
+      `INSERT INTO collection_runs
+         (id, batch_id, item_id, account_id, account_name, status, message, log_text,
+          raw_file_ids_json, row_counts_json, parse_errors_json, started_at, finished_at)
+       VALUES (?, ?, ?, ?, ?, 'queued', '', '', '[]', '{}', '[]', NULL, NULL)`,
+    ).run(runId, batchId, item.id, account.id, account.name)
+    return runId
+  }
+
+  const run: CollectionRunner['run'] = async (input) => {
+    const period = validatePeriod(input?.period)
     if (activeTask) throw new Error('已有采集任务正在运行')
 
     const batchId = newId()
@@ -806,13 +798,7 @@ export function createCollectionRunner(
         }
         const params = normalizeParams(item, binding.params)
         for (const account of accounts) {
-          const runId = newId()
-          db.prepare(
-            `INSERT INTO collection_runs
-               (id, batch_id, item_id, account_id, account_name, status, message, log_text,
-                raw_file_ids_json, row_counts_json, parse_errors_json, started_at, finished_at)
-             VALUES (?, ?, ?, ?, ?, 'queued', '', '', '[]', '{}', '[]', NULL, NULL)`,
-          ).run(runId, batchId, item.id, account.id, account.name)
+          const runId = insertQueuedRun(batchId, item, account)
           queue.push({ runId, item, account, params })
         }
       }
@@ -820,6 +806,46 @@ export function createCollectionRunner(
 
     startTask(() => executeQueue(batchId, period, queue))
     return { batchId }
+  }
+
+  const runItem: CollectionRunner['runItem'] = async (itemId, input) => {
+    const item = registry.get(itemId)
+    const period = validatePeriod(input?.period)
+    if (activeTask) throw new Error('已有采集任务正在运行')
+
+    const binding = readBinding(item)
+    if (binding.categoryId === null) throw new Error('请先配置账号分类')
+    const accounts = resolveAccounts(binding)
+    if (accounts.length === 0) throw new Error('该分类下没有账号')
+    const params = normalizeParams(item, binding.params)
+
+    const batchId = newId()
+    const startedAt = now().toISOString()
+    const queue: QueueEntry[] = []
+    transaction(db, () => {
+      db.prepare(
+        'INSERT INTO collection_batches (id, period, started_at, finished_at) VALUES (?, ?, ?, NULL)',
+      ).run(batchId, period, startedAt)
+      for (const account of accounts) {
+        const runId = insertQueuedRun(batchId, item, account)
+        queue.push({ runId, item, account, params })
+      }
+    })
+
+    startTask(() => executeQueue(batchId, period, queue))
+    return { batchId }
+  }
+
+  const latestRuns: CollectionRunner['latestRuns'] = () => {
+    const out: Record<string, CollectionRun | null> = {}
+    const stmt = db.prepare(
+      `SELECT ${RUN_COLUMNS} FROM collection_runs WHERE item_id = ? ORDER BY rowid DESC LIMIT 1`,
+    )
+    for (const item of registry.list()) {
+      const row = stmt.get(item.id) as RunRow | undefined
+      out[item.id] = row ? mapRun(row) : null
+    }
+    return out
   }
 
   const retryRun: CollectionRunner['retryRun'] = async (runId) => {
@@ -885,6 +911,8 @@ export function createCollectionRunner(
     bindings,
     saveBinding,
     run,
+    runItem,
+    latestRuns,
     getBatch,
     listBatches,
     retryRun,

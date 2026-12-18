@@ -1,6 +1,48 @@
+import { readFile } from 'node:fs/promises'
 import ExcelJS from 'exceljs'
+import JSZip from 'jszip'
 
 export type CellValue = string | number | Date | null
+
+// 聚水潭 exports store cell strings as `<![CDATA[...]]>` inside inlineStr / shared
+// strings. ExcelJS 4.4.0's saxes parser drops CDATA content, so unwrap CDATA into
+// regular XML-escaped text before handing the archive to ExcelJS.
+const CDATA_ENTRY = /^xl\/(?:sharedStrings\.xml|worksheets\/[^/]+\.xml)$/
+const CDATA_BLOCK = /<!\[CDATA\[([\s\S]*?)\]\]>/g
+
+function escapeXmlText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+}
+
+async function readWorkbookBuffer(filePath: string): Promise<ArrayBuffer> {
+  const original = await readFile(filePath)
+  let zip: JSZip
+  try {
+    zip = await JSZip.loadAsync(original)
+  } catch {
+    // Not a zip archive (or corrupt): let ExcelJS produce its original error.
+    return toArrayBuffer(original)
+  }
+
+  let replaced = false
+  for (const [name, entry] of Object.entries(zip.files)) {
+    if (entry.dir || !CDATA_ENTRY.test(name)) continue
+    const xml = await entry.async('string')
+    const unwrapped = xml.replace(CDATA_BLOCK, (_match, content: string) => {
+      replaced = true
+      return escapeXmlText(content)
+    })
+    if (unwrapped !== xml) zip.file(name, unwrapped)
+  }
+  if (!replaced) return toArrayBuffer(original)
+  // ExcelJS's index.d.ts declares its own `Buffer extends ArrayBuffer`, so pass a
+  // genuine ArrayBuffer instead of a Node Buffer.
+  return toArrayBuffer(await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }))
+}
 
 const pad2 = (n: number): string => String(n).padStart(2, '0')
 
@@ -53,7 +95,8 @@ function cellToText(value: unknown): string {
 
 export async function readSheetRows(filePath: string, sheetName?: string): Promise<Record<string, CellValue>[]> {
   const wb = new ExcelJS.Workbook()
-  await wb.xlsx.readFile(filePath)
+  const buffer = await readWorkbookBuffer(filePath)
+  await wb.xlsx.load(buffer)
   const worksheet = sheetName ? wb.getWorksheet(sheetName) : wb.worksheets[0]
   if (!worksheet) {
     throw new Error(sheetName ? `Sheet "${sheetName}" not found in ${filePath}` : `No sheet found in ${filePath}`)

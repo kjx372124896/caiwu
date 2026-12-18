@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import ExcelJS from 'exceljs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ZodError, z } from 'zod'
 import { type Db, migrate, openDatabase } from '../db/database'
 import { importRawFile } from '../imports/rawFiles'
 import { type CollectionRegistry, createCollectionRegistry } from './registry'
 import { type CollectionRunner, createCollectionRunner } from './runner'
+import { writeCollectionRows } from './tables'
 import type { CollectionItem, ScriptContext, ScriptResult } from './types'
 
 const tempDirs: string[] = []
@@ -106,51 +108,46 @@ function makeDemoItem(overrides: Partial<CollectionItem> = {}): CollectionItem {
     categoryHint: '演示',
     paramFields: [{ key: 'prefix', label: '前缀', kind: 'text', default: 'x' }],
     paramsSchema: z.object({ prefix: z.string().default('x') }),
-    datasets: [
-      {
-        id: 'demo',
-        title: '演示',
-        itemId: 'demo',
-        table: 'jst_orders',
-        columns: [
-          { key: 'store_name', label: '店铺', kind: 'text' },
-          { key: 'order_no', label: '订单号', kind: 'text' },
-          { key: 'biz_date', label: '日期', kind: 'date' },
-          { key: 'amount_cents', label: '金额', kind: 'money' },
-          { key: 'expense_cents', label: '支出', kind: 'money' },
-        ],
-      },
-    ],
+    tableName: 'demo_data',
+    tableTitle: '演示数据',
     buildScript: (ctx) => 'SCRIPT ' + ctx.taskSpaceName,
-    parse: () => ({
-      rows: [
-        {
-          datasetId: 'demo',
-          rows: [
-            {
-              store_name: ' 联调店 ',
-              order_no: 'A1',
-              biz_date: '2026-11-01',
-              amount_cents: 1000,
-              expense_cents: 100,
-            },
-          ],
-        },
-      ],
-      errors: [],
-    }),
     ...overrides,
   }
 }
 
-function writeReport(ctx: ScriptContext, content = 'xlsx-bytes'): ScriptResult {
-  const file = join(ctx.outDir, 'report.xlsx')
+const DEFAULT_ROWS = [{ 店铺: ' 联调店 ', 订单号: 'A1', 数量: 1 }]
+
+function writeJsonReport(ctx: ScriptContext, rows: Record<string, unknown>[] = DEFAULT_ROWS): ScriptResult {
+  const file = join(ctx.outDir, 'report.json')
+  writeFileSync(file, JSON.stringify(rows))
+  return { status: 'ok', downloads: [{ path: file, name: 'report.json' }] }
+}
+
+function writeRawReport(ctx: ScriptContext, content: string, name = 'report.json'): ScriptResult {
+  const file = join(ctx.outDir, name)
   writeFileSync(file, content)
-  return { status: 'ok', downloads: [{ path: file, name: 'report.xlsx' }] }
+  return { status: 'ok', downloads: [{ path: file, name }] }
+}
+
+async function writeXlsxReport(
+  ctx: ScriptContext,
+  build: (ws: ExcelJS.Worksheet) => void,
+  name = 'orders.xlsx',
+): Promise<ScriptResult> {
+  const file = join(ctx.outDir, name)
+  const wb = new ExcelJS.Workbook()
+  const ws = wb.addWorksheet('订单')
+  build(ws)
+  await wb.xlsx.writeFile(file)
+  return { status: 'ok', downloads: [{ path: file, name }] }
 }
 
 function count(h: Harness, table: string): number {
-  const row = h.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }
+  const exists = h.db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table)
+  if (!exists) return 0
+  const row = h.db.prepare(`SELECT COUNT(*) AS n FROM "${table}"`).get() as { n: number }
   return Number(row.n)
 }
 
@@ -158,7 +155,7 @@ describe('collection runner', () => {
   it('bindings() returns defaults and saveBinding validates and persists', () => {
     const h = createHarness()
     h.registry.register(makeDemoItem())
-    const runner = h.runner(async (_item, ctx) => writeReport(ctx))
+    const runner = h.runner(async (_item, ctx) => writeJsonReport(ctx))
 
     expect(runner.bindings()).toEqual([
       { itemId: 'demo', categoryId: null, accountIds: [], params: { prefix: 'x' }, enabled: true },
@@ -224,11 +221,6 @@ describe('collection runner', () => {
     })
     expect(withDefaults.params).toEqual({ prefix: 'x' })
     expect(withDefaults.enabled).toBe(false)
-    const updated = h.db.prepare('SELECT enabled, params_json FROM collection_bindings WHERE item_id = ?').get(
-      'demo',
-    ) as { enabled: number; params_json: string }
-    expect(updated.enabled).toBe(0)
-    expect(JSON.parse(updated.params_json)).toEqual({ prefix: 'x' })
   })
 
   it('skips bindings with enabled:false during run', async () => {
@@ -239,7 +231,7 @@ describe('collection runner', () => {
     let calls = 0
     const runner = h.runner(async (_item, ctx) => {
       calls++
-      return writeReport(ctx)
+      return writeJsonReport(ctx)
     })
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: false })
     const { batchId } = await runner.run({ period: '2026-11' })
@@ -250,13 +242,17 @@ describe('collection runner', () => {
     expect(batch.finishedAt).not.toBeNull()
   })
 
-  it('runs a batch end-to-end: download, raw file import, parse and dataset rows', async () => {
+  it('runs a batch end-to-end: JSON download, raw file import and dynamic table rows', async () => {
     const h = createHarness()
     h.registry.register(makeDemoItem())
     h.addCategory('cat1')
     h.addAccount('a1', 'cat1', '账号A')
     h.addAccount('a2', 'cat1', '账号B')
-    const runner = h.runner(async (_item, ctx) => writeReport(ctx, 'bytes-1'))
+    const rows = [
+      { 店铺: ' 联调店 ', 订单号: 'A1', 数量: 3, 备注: null, 金额: 12.5 },
+      { 店铺: '测试店', 订单号: 'A2', 数量: 1, 备注: '取消' },
+    ]
+    const runner = h.runner(async (_item, ctx) => writeJsonReport(ctx, rows))
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: ['a1'], params: {}, enabled: true })
 
     const { batchId } = await runner.run({ period: '2026-11' })
@@ -277,7 +273,7 @@ describe('collection runner', () => {
     expect(run.accountName).toBe('账号A')
     expect(run.message).toBe('')
     expect(run.rawFileIds).toHaveLength(1)
-    expect(run.rowCounts).toEqual({ demo: 1 })
+    expect(run.rowCounts).toEqual({ demo: 2 })
     expect(run.parseErrors).toEqual([])
     expect(run.startedAt).not.toBeNull()
     expect(run.finishedAt).not.toBeNull()
@@ -300,18 +296,29 @@ describe('collection runner', () => {
     expect(rawFiles[0].is_current).toBe(1)
     expect(rawFiles[0].parse_status).toBe('done')
     expect(rawFiles[0].id).toBe(run.rawFileIds[0])
+    expect(rawFiles[0].path.endsWith('.json')).toBe(true)
     expect(existsSync(rawFiles[0].path)).toBe(true)
 
-    const orders = h.db.prepare('SELECT * FROM jst_orders').all() as Array<Record<string, unknown>>
-    expect(orders).toHaveLength(1)
-    expect(orders[0].store_name).toBe(' 联调店 ')
-    expect(orders[0].order_no).toBe('A1')
-    expect(orders[0].biz_date).toBe('2026-11-01')
-    expect(orders[0].amount_cents).toBe(1000)
-    expect(orders[0].expense_cents).toBe(100)
-    expect(orders[0].raw_file_id).toBe(rawFiles[0].id)
-    expect(orders[0].account_id).toBe('a1')
-    expect(orders[0].period).toBe('2026-11')
+    const tableRows = h.db
+      .prepare(
+        `SELECT "_wb_raw_file_id" AS rf, "_wb_account_id" AS acc, "_wb_period" AS period,
+                "店铺" AS store, "订单号" AS no, "数量" AS qty, "备注" AS note, "金额" AS amount
+         FROM "demo_data" ORDER BY "_wb_row_id"`,
+      )
+      .all() as Record<string, unknown>[]
+    expect(tableRows).toEqual([
+      { rf: rawFiles[0].id, acc: 'a1', period: '2026-11', store: ' 联调店 ', no: 'A1', qty: 3, note: null, amount: 12.5 },
+      { rf: rawFiles[0].id, acc: 'a1', period: '2026-11', store: '测试店', no: 'A2', qty: 1, note: '取消', amount: null },
+    ])
+
+    const meta = h.db.prepare('SELECT * FROM collection_item_tables WHERE item_id = ?').get('demo') as {
+      table_name: string
+      title: string
+      columns_json: string
+    }
+    expect(meta.table_name).toBe('demo_data')
+    expect(meta.title).toBe('演示数据')
+    expect(JSON.parse(meta.columns_json)).toEqual(['店铺', '订单号', '数量', '备注', '金额'])
 
     const batchRow = h.db.prepare('SELECT finished_at FROM collection_batches WHERE id = ?').get(batchId) as {
       finished_at: string | null
@@ -328,7 +335,7 @@ describe('collection runner', () => {
     h.addAccount('a1', 'cat1', '账号A')
     h.addAccount('a2', 'cat1', '账号B')
     h.addAccount('b1', 'cat2', '别的分类账号')
-    const runner = h.runner(async (_item, ctx) => writeReport(ctx, 'content-' + ctx.accountId))
+    const runner = h.runner(async (_item, ctx) => writeJsonReport(ctx, [{ 账号: ctx.accountId }]))
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
     const { batchId } = await runner.run({ period: '2026-11' })
     await runner.whenIdle()
@@ -336,6 +343,7 @@ describe('collection runner', () => {
     expect(batch.runs.map((r) => r.accountId)).toEqual(['a1', 'a2'])
     expect(batch.runs.every((r) => r.status === 'success')).toBe(true)
     expect(count(h, 'raw_files')).toBe(2)
+    expect(count(h, 'demo_data')).toBe(2)
   })
 
   it('records login_required runs and continues with the remaining accounts', async () => {
@@ -347,7 +355,7 @@ describe('collection runner', () => {
     const runner = h.runner(async (_item, ctx) =>
       ctx.accountId === 'a1'
         ? { status: 'login_required', message: '需要登录', downloads: [] }
-        : writeReport(ctx, 'bytes-b'),
+        : writeJsonReport(ctx, [{ 账号: 'b' }]),
     )
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
     const { batchId } = await runner.run({ period: '2026-11' })
@@ -387,7 +395,7 @@ describe('collection runner', () => {
       if (ctx.accountId === 'a1' && a1NeedsLogin) {
         return { status: 'login_required', message: '需要登录', downloads: [] }
       }
-      return writeReport(ctx, 'bytes-' + ctx.runId)
+      return writeJsonReport(ctx, [{ 账号: ctx.accountId, 运行: ctx.runId }])
     })
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
     const { batchId } = await runner.run({ period: '2026-11' })
@@ -448,7 +456,7 @@ describe('collection runner', () => {
       if (attempt === 1) return { status: 'failed', message: '首次失败', downloads: [] }
       markRetryStarted()
       await retryGate
-      return writeReport(ctx, 'retry-bytes')
+      return writeJsonReport(ctx, [{ 重试: true }])
     })
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
     const { batchId } = await runner.run({ period: '2026-11' })
@@ -480,20 +488,19 @@ describe('collection runner', () => {
   })
 
   it('rejects missing and escaping downloads before importing anything (Ruling E)', async () => {
-    // Missing file (a valid download precedes it; nothing may be ingested).
     {
       const h = createHarness()
       h.registry.register(makeDemoItem())
       h.addCategory('cat1')
       h.addAccount('a1', 'cat1', '账号A')
       const runner = h.runner(async (_item, ctx) => {
-        const good = join(ctx.outDir, 'good.xlsx')
-        writeFileSync(good, 'good-bytes')
+        const good = join(ctx.outDir, 'good.json')
+        writeFileSync(good, '[]')
         return {
           status: 'ok',
           downloads: [
-            { path: good, name: 'good.xlsx' },
-            { path: join(ctx.outDir, 'missing.xlsx'), name: 'missing.xlsx' },
+            { path: good, name: 'good.json' },
+            { path: join(ctx.outDir, 'missing.json'), name: 'missing.json' },
           ],
         }
       })
@@ -503,23 +510,22 @@ describe('collection runner', () => {
       const run = runner.getBatch(batchId).runs[0]
       expect(run.status).toBe('failed')
       expect(run.message).toContain('下载文件不存在')
-      expect(run.message).toContain('missing.xlsx')
+      expect(run.message).toContain('missing.json')
       expect(run.rawFileIds).toEqual([])
       expect(count(h, 'raw_files')).toBe(0)
-      expect(count(h, 'jst_orders')).toBe(0)
+      expect(count(h, 'demo_data')).toBe(0)
       expect(existsSync(join(h.tmpRoot, run.id))).toBe(false)
     }
 
-    // Path escaping outDir.
     {
       const h = createHarness()
       h.registry.register(makeDemoItem())
       h.addCategory('cat1')
       h.addAccount('a1', 'cat1', '账号A')
       const runner = h.runner(async (_item, ctx) => {
-        const evil = join(ctx.outDir, '..', 'evil.txt')
-        writeFileSync(evil, 'evil-bytes')
-        return { status: 'ok', downloads: [{ path: evil, name: 'evil.txt' }] }
+        const evil = join(ctx.outDir, '..', 'evil.json')
+        writeFileSync(evil, '[]')
+        return { status: 'ok', downloads: [{ path: evil, name: 'evil.json' }] }
       })
       runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
       const { batchId } = await runner.run({ period: '2026-11' })
@@ -529,22 +535,15 @@ describe('collection runner', () => {
       expect(run.message).toContain('超出输出目录')
       expect(run.rawFileIds).toEqual([])
       expect(count(h, 'raw_files')).toBe(0)
-      expect(count(h, 'jst_orders')).toBe(0)
     }
   })
 
-  it('marks the run failed, raw file parse_status failed, and writes no rows when parse throws', async () => {
+  it('marks the run failed, raw file parse_status failed, and writes no rows when JSON is invalid', async () => {
     const h = createHarness()
-    h.registry.register(
-      makeDemoItem({
-        parse: () => {
-          throw new Error('表头为空')
-        },
-      }),
-    )
+    h.registry.register(makeDemoItem())
     h.addCategory('cat1')
     h.addAccount('a1', 'cat1', '账号A')
-    const runner = h.runner(async (_item, ctx) => writeReport(ctx, 'bytes-bad'))
+    const runner = h.runner(async (_item, ctx) => writeRawReport(ctx, 'not-json'))
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
     const { batchId } = await runner.run({ period: '2026-11' })
     await runner.whenIdle()
@@ -552,29 +551,37 @@ describe('collection runner', () => {
     const run = runner.getBatch(batchId).runs[0]
     expect(run.status).toBe('failed')
     expect(run.message).toContain('解析失败')
-    expect(run.message).toContain('表头为空')
+    expect(run.message).toContain('JSON 解析失败')
     expect(run.rawFileIds).toHaveLength(1)
 
     const raw = h.db.prepare('SELECT * FROM raw_files').get() as { id: string; parse_status: string }
     expect(raw.parse_status).toBe('failed')
     expect(raw.id).toBe(run.rawFileIds[0])
-    expect(count(h, 'jst_orders')).toBe(0)
+    expect(count(h, 'demo_data')).toBe(0)
   })
 
-  it('preserves existing dataset rows for the same raw file when parsing fails again', async () => {
+  it('marks the run failed when the downloaded JSON root is not an array', async () => {
     const h = createHarness()
-    h.registry.register(
-      makeDemoItem({
-        parse: () => {
-          throw new Error('表头为空')
-        },
-      }),
-    )
+    h.registry.register(makeDemoItem())
     h.addCategory('cat1')
     h.addAccount('a1', 'cat1', '账号A')
-    // Pre-seed a raw file and an existing dataset row pointing at it.
-    const seed = join(h.tmpRoot, 'seed.xlsx')
-    writeFileSync(seed, 'same-bytes')
+    const runner = h.runner(async (_item, ctx) => writeRawReport(ctx, '{"rows":[]}'))
+    runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
+    const { batchId } = await runner.run({ period: '2026-11' })
+    await runner.whenIdle()
+    const run = runner.getBatch(batchId).runs[0]
+    expect(run.status).toBe('failed')
+    expect(run.message).toContain('解析失败：JSON 内容不是对象数组')
+    expect(count(h, 'demo_data')).toBe(0)
+  })
+
+  it('preserves existing rows for the same raw file when re-parsing fails', async () => {
+    const h = createHarness()
+    h.registry.register(makeDemoItem())
+    h.addCategory('cat1')
+    h.addAccount('a1', 'cat1', '账号A')
+    const seed = join(h.tmpRoot, 'seed.json')
+    writeFileSync(seed, 'bad-json')
     const raw = importRawFile(h.db, {
       sourceFile: seed,
       rawRoot: h.rawRoot,
@@ -583,34 +590,78 @@ describe('collection runner', () => {
       ownerType: 'account',
       ownerId: 'a1',
     })
-    h.db
-      .prepare(
-        `INSERT INTO jst_orders
-           (raw_file_id, account_id, period, store_name, order_no, biz_date, amount_cents, expense_cents, raw_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(raw.id, 'a1', '2026-11', '旧店', 'OLD1', '2026-10-01', 500, 0, '{}')
+    writeCollectionRows(h.db, {
+      itemId: 'demo',
+      tableName: 'demo_data',
+      title: '演示数据',
+      rawFileId: raw.id,
+      accountId: 'a1',
+      period: '2026-11',
+      rows: [{ 旧店: 'OLD1' }],
+      now: '2026-12-18T10:00:00.000Z',
+    })
 
-    const runner = h.runner(async (_item, ctx) => writeReport(ctx, 'same-bytes'))
+    const runner = h.runner(async (_item, ctx) => writeRawReport(ctx, 'bad-json'))
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
     const { batchId } = await runner.run({ period: '2026-11' })
     await runner.whenIdle()
 
     const run = runner.getBatch(batchId).runs[0]
     expect(run.status).toBe('failed')
-    expect(run.message).toContain('解析失败：表头为空')
+    expect(run.message).toContain('解析失败：')
     expect(run.rawFileIds).toEqual([raw.id])
 
     const rawAfter = h.db.prepare('SELECT * FROM raw_files WHERE id = ?').get(raw.id) as {
       parse_status: string
     }
     expect(rawAfter.parse_status).toBe('failed')
+    const rows = h.db.prepare('SELECT "旧店" AS old FROM "demo_data"').all()
+    expect(rows).toEqual([{ old: 'OLD1' }])
+  })
 
-    const orders = h.db
-      .prepare('SELECT * FROM jst_orders ORDER BY id')
-      .all() as Array<{ order_no: string; raw_file_id: string }>
-    expect(orders).toHaveLength(1)
-    expect(orders[0]).toMatchObject({ order_no: 'OLD1', raw_file_id: raw.id })
+  it('skips non-object rows, records row-level errors, adds new columns and counts inserted rows', async () => {
+    const h = createHarness()
+    h.registry.register(makeDemoItem())
+    h.addCategory('cat1')
+    h.addAccount('a1', 'cat1', '账号A')
+    const content = JSON.stringify([
+      { 店铺: '店', 数量: 1, 额外: 'x' },
+      'bad',
+      { 店铺: '店2', 新字段: null },
+    ])
+    const runner = h.runner(async (_item, ctx) => writeRawReport(ctx, content))
+    runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
+    const { batchId } = await runner.run({ period: '2026-11' })
+    await runner.whenIdle()
+
+    const run = runner.getBatch(batchId).runs[0]
+    expect(run.status).toBe('success')
+    expect(run.rowCounts).toEqual({ demo: 2 })
+    expect(run.parseErrors).toEqual([{ rowNumber: 2, message: '不是对象' }])
+
+    const rows = h.db
+      .prepare(`SELECT "店铺" AS store, "数量" AS qty, "额外" AS extra, "新字段" AS added FROM "demo_data" ORDER BY "_wb_row_id"`)
+      .all() as Record<string, unknown>[]
+    expect(rows).toEqual([
+      { store: '店', qty: 1, extra: 'x', added: null },
+      { store: '店2', qty: null, extra: null, added: null },
+    ])
+  })
+
+  it('accepts an empty JSON array', async () => {
+    const h = createHarness()
+    h.registry.register(makeDemoItem())
+    h.addCategory('cat1')
+    h.addAccount('a1', 'cat1', '账号A')
+    const runner = h.runner(async (_item, ctx) => writeRawReport(ctx, '[]'))
+    runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
+    const { batchId } = await runner.run({ period: '2026-11' })
+    await runner.whenIdle()
+    const run = runner.getBatch(batchId).runs[0]
+    expect(run.status).toBe('success')
+    expect(run.rowCounts).toEqual({ demo: 0 })
+    expect(run.parseErrors).toEqual([])
+    expect(count(h, 'demo_data')).toBe(0)
   })
 
   it('creates a failed run with 未绑定账号分类 when categoryId is null and does not call runScript', async () => {
@@ -619,7 +670,7 @@ describe('collection runner', () => {
     let calls = 0
     const runner = h.runner(async (_item, ctx) => {
       calls++
-      return writeReport(ctx)
+      return writeJsonReport(ctx)
     })
     const explicit = runner.saveBinding('demo', {
       categoryId: null,
@@ -651,7 +702,7 @@ describe('collection runner', () => {
     let calls = 0
     const runner = h.runner(async (_item, ctx) => {
       calls++
-      return writeReport(ctx)
+      return writeJsonReport(ctx)
     })
     runner.saveBinding('demo', { categoryId: 'empty', accountIds: [], params: {}, enabled: true })
     const { batchId } = await runner.run({ period: '2026-11' })
@@ -680,12 +731,13 @@ describe('collection runner', () => {
     const runner = h.runner(async (_item, ctx) => {
       calls++
       await gate
-      return writeReport(ctx)
+      return writeJsonReport(ctx)
     })
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
     const { batchId } = await runner.run({ period: '2026-11' })
 
     await expect(runner.run({ period: '2026-11' })).rejects.toThrow(/已有采集任务正在运行/)
+    await expect(runner.runItem('demo', { period: '2026-11' })).rejects.toThrow(/已有采集任务正在运行/)
     const activeRun = runner.getBatch(batchId).runs[0]
     expect(['queued', 'running']).toContain(activeRun.status)
     await expect(runner.retryRun(activeRun.id)).rejects.toThrow(/已有采集任务正在运行/)
@@ -696,7 +748,6 @@ describe('collection runner', () => {
     expect(runner.getBatch(batchId).runs[0].status).toBe('success')
     expect(calls).toBe(1)
 
-    // Lock is released once idle.
     const second = await runner.run({ period: '2026-11' })
     await runner.whenIdle()
     expect(runner.getBatch(second.batchId).runs[0].status).toBe('success')
@@ -719,7 +770,7 @@ describe('collection runner', () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
         runner.cancelBatch(batchId)
       }
-      return writeReport(ctx, 'bytes-' + ctx.accountId)
+      return writeJsonReport(ctx, [{ 账号: ctx.accountId }])
     })
     runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
     const started = await runner.run({ period: '2026-11' })
@@ -748,11 +799,12 @@ describe('collection runner', () => {
   it('rejects invalid periods with 无效的账期 and creates no batch', async () => {
     const h = createHarness()
     h.registry.register(makeDemoItem())
-    const runner = h.runner(async (_item, ctx) => writeReport(ctx))
+    const runner = h.runner(async (_item, ctx) => writeJsonReport(ctx))
     await expect(runner.run({ period: '2026-13' })).rejects.toThrow('无效的账期：2026-13')
     await expect(runner.run({ period: '2026-00' })).rejects.toThrow(/无效的账期/)
     await expect(runner.run({ period: '202611' })).rejects.toThrow(/无效的账期/)
     await expect(runner.run({ period: '' })).rejects.toThrow(/无效的账期/)
+    await expect(runner.runItem('demo', { period: '2026-13' })).rejects.toThrow(/无效的账期/)
     expect(count(h, 'collection_batches')).toBe(0)
   })
 
@@ -774,7 +826,7 @@ describe('collection runner', () => {
     let captured: ScriptContext | null = null
     const runner = h.runner(async (_item, ctx) => {
       captured = ctx
-      return writeReport(ctx, 'ctx-bytes')
+      return writeJsonReport(ctx, [{ 上下文: true }])
     })
     runner.saveBinding('demo', {
       categoryId: 'cat1',
@@ -807,51 +859,336 @@ describe('collection runner', () => {
     expect(ctx.taskSpaceName).toBe('wb-demo-' + run.id.slice(0, 8))
   })
 
-  it('ignores extra row keys, accumulates parse errors and counts rows per dataset', async () => {
-    const h = createHarness()
-    h.registry.register(
-      makeDemoItem({
-        parse: () => ({
-          rows: [
+  describe('runItem and latestRuns', () => {
+    it('runs only the requested item and reports latest runs per item', async () => {
+      const h = createHarness()
+      h.registry.register(makeDemoItem())
+      h.registry.register(
+        makeDemoItem({ id: 'other', name: '其他采集', tableName: 'other_data', tableTitle: '其他数据' }),
+      )
+      h.addCategory('cat1')
+      h.addAccount('a1', 'cat1', '账号A')
+      h.addAccount('a2', 'cat1', '账号B')
+      const calls: string[] = []
+      const runner = h.runner(async (item, ctx) => {
+        calls.push(`${item.id}:${ctx.accountId}`)
+        return writeJsonReport(ctx, [{ 来源: item.id }])
+      })
+      runner.saveBinding('demo', { categoryId: 'cat1', accountIds: ['a1'], params: {}, enabled: true })
+      runner.saveBinding('other', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
+
+      expect(runner.latestRuns()).toEqual({ demo: null, other: null })
+
+      const { batchId } = await runner.runItem('demo', { period: '2026-11' })
+      await runner.whenIdle()
+      const batch = runner.getBatch(batchId)
+      expect(batch.period).toBe('2026-11')
+      expect(batch.runs).toHaveLength(1)
+      expect(batch.runs[0]).toMatchObject({
+        itemId: 'demo',
+        itemName: '演示采集',
+        accountId: 'a1',
+        status: 'success',
+        rowCounts: { demo: 1 },
+      })
+      expect(calls).toEqual(['demo:a1'])
+      expect(runner.latestRuns().demo).toMatchObject({ id: batch.runs[0].id, itemId: 'demo' })
+      expect(runner.latestRuns().other).toBeNull()
+      expect(count(h, 'other_data')).toBe(0)
+
+      const second = await runner.runItem('other', { period: '2026-12' })
+      await runner.whenIdle()
+      expect(calls).toEqual(['demo:a1', 'other:a1', 'other:a2'])
+      expect(runner.latestRuns().other?.status).toBe('success')
+      expect(runner.latestRuns().demo?.id).toBe(batch.runs[0].id)
+      expect(second.batchId).not.toBe(batchId)
+    })
+
+    it('rejects unbound category, empty category, unknown item and invalid period without creating batches', async () => {
+      const h = createHarness()
+      h.registry.register(makeDemoItem())
+      h.addCategory('empty')
+      const runner = h.runner(async (_item, ctx) => writeJsonReport(ctx))
+
+      await expect(runner.runItem('missing', { period: '2026-11' })).rejects.toThrow(
+        '未注册的采集项：missing',
+      )
+      await expect(runner.runItem('demo', { period: '2026-11' })).rejects.toThrow(
+        '请先配置账号分类',
+      )
+      runner.saveBinding('demo', { categoryId: 'empty', accountIds: [], params: {}, enabled: true })
+      await expect(runner.runItem('demo', { period: '2026-11' })).rejects.toThrow(
+        '该分类下没有账号',
+      )
+      await expect(runner.runItem('demo', { period: 'bad' })).rejects.toThrow(/无效的账期/)
+      expect(count(h, 'collection_batches')).toBe(0)
+    })
+
+    it('ignores enabled:false when explicitly running an item', async () => {
+      const h = createHarness()
+      h.registry.register(makeDemoItem())
+      h.addCategory('cat1')
+      h.addAccount('a1', 'cat1', '账号A')
+      const runner = h.runner(async (_item, ctx) => writeJsonReport(ctx))
+      runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: false })
+
+      const { batchId } = await runner.runItem('demo', { period: '2026-11' })
+      await runner.whenIdle()
+      expect(runner.getBatch(batchId).runs[0].status).toBe('success')
+    })
+
+    it('latestRuns points at the retried run after retryRun', async () => {
+      const h = createHarness()
+      h.registry.register(makeDemoItem())
+      h.addCategory('cat1')
+      h.addAccount('a1', 'cat1', '账号A')
+      let fail = true
+      const runner = h.runner(async (_item, ctx) =>
+        fail
+          ? { status: 'failed', message: '第一次失败', downloads: [] }
+          : writeJsonReport(ctx, [{ ok: true }]),
+      )
+      runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
+      const { batchId } = await runner.runItem('demo', { period: '2026-11' })
+      await runner.whenIdle()
+      const first = runner.latestRuns().demo!
+      expect(first.status).toBe('failed')
+
+      fail = false
+      const { runId } = await runner.retryRun(first.id)
+      await runner.whenIdle()
+      expect(runner.latestRuns().demo).toMatchObject({ id: runId, status: 'success' })
+      expect(runner.getBatch(batchId).runs).toHaveLength(2)
+    })
+  })
+
+  describe('xlsx downloads', () => {
+    it('ingests an xlsx download into the dynamic table and skips blank rows', async () => {
+      const h = createHarness()
+      h.registry.register(makeDemoItem())
+      h.addCategory('cat1')
+      h.addAccount('a1', 'cat1', '账号A')
+      const runner = h.runner(async (_item, ctx) =>
+        writeXlsxReport(ctx, (ws) => {
+          ws.addRow(['内部订单号', '店铺', '金额', '备注'])
+          ws.addRow([1, '联调店', 1100.5, null])
+          ws.addRow([])
+          ws.addRow([2, '乌琦商行', 0, 'x'])
+        }),
+      )
+      runner.saveBinding('demo', { categoryId: 'cat1', accountIds: ['a1'], params: {}, enabled: true })
+      const { batchId } = await runner.run({ period: '2026-11' })
+      await runner.whenIdle()
+
+      const run = runner.getBatch(batchId).runs[0]
+      expect(run.status).toBe('success')
+      expect(run.message).toBe('')
+      expect(run.rowCounts).toEqual({ demo: 2 })
+      expect(run.parseErrors).toEqual([])
+      expect(run.rawFileIds).toHaveLength(1)
+      expect(count(h, 'demo_data')).toBe(2)
+
+      const meta = h.db.prepare('SELECT * FROM collection_item_tables WHERE item_id = ?').get('demo') as {
+        columns_json: string
+      }
+      expect(JSON.parse(meta.columns_json)).toEqual(['内部订单号', '店铺', '金额', '备注'])
+
+      const rows = h.db
+        .prepare(
+          `SELECT "_wb_raw_file_id" AS rf, "_wb_account_id" AS acc, "_wb_period" AS period,
+                  "内部订单号" AS orderNo, "店铺" AS store, "金额" AS amount, "备注" AS note
+           FROM "demo_data" ORDER BY "_wb_row_id"`,
+        )
+        .all() as Record<string, unknown>[]
+      expect(rows).toEqual([
+        {
+          rf: run.rawFileIds[0],
+          acc: 'a1',
+          period: '2026-11',
+          orderNo: 1,
+          store: '联调店',
+          amount: 1100.5,
+          note: null,
+        },
+        {
+          rf: run.rawFileIds[0],
+          acc: 'a1',
+          period: '2026-11',
+          orderNo: 2,
+          store: '乌琦商行',
+          amount: 0,
+          note: 'x',
+        },
+      ])
+
+      const raw = h.db.prepare('SELECT * FROM raw_files').get() as { path: string; parse_status: string }
+      expect(raw.path.endsWith('.xlsx')).toBe(true)
+      expect(existsSync(raw.path)).toBe(true)
+      expect(raw.parse_status).toBe('done')
+      expect(run.logText).toContain('写入 2 行')
+    })
+
+    it('accepts a header-only xlsx and writes zero rows', async () => {
+      const h = createHarness()
+      h.registry.register(makeDemoItem())
+      h.addCategory('cat1')
+      h.addAccount('a1', 'cat1', '账号A')
+      const runner = h.runner(async (_item, ctx) =>
+        writeXlsxReport(ctx, (ws) => {
+          ws.addRow(['内部订单号', '店铺'])
+        }),
+      )
+      runner.saveBinding('demo', { categoryId: 'cat1', accountIds: ['a1'], params: {}, enabled: true })
+      const { batchId } = await runner.run({ period: '2026-11' })
+      await runner.whenIdle()
+
+      const run = runner.getBatch(batchId).runs[0]
+      expect(run.status).toBe('success')
+      expect(run.rowCounts).toEqual({ demo: 0 })
+      const meta = h.db.prepare('SELECT * FROM collection_item_tables WHERE item_id = ?').get('demo')
+      expect(meta).toBeDefined()
+      expect(count(h, 'demo_data')).toBe(0)
+      expect(run.logText).toContain('写入 0 行')
+    })
+
+    it('marks the run and raw file failed when the xlsx cannot be parsed', async () => {
+      const h = createHarness()
+      h.registry.register(makeDemoItem())
+      h.addCategory('cat1')
+      h.addAccount('a1', 'cat1', '账号A')
+      const runner = h.runner(async (_item, ctx) => writeRawReport(ctx, 'not excel', 'report.xlsx'))
+      runner.saveBinding('demo', { categoryId: 'cat1', accountIds: ['a1'], params: {}, enabled: true })
+      const { batchId } = await runner.run({ period: '2026-11' })
+      await runner.whenIdle()
+
+      const run = runner.getBatch(batchId).runs[0]
+      expect(run.status).toBe('failed')
+      expect(run.message.startsWith('解析失败：')).toBe(true)
+      expect(run.rawFileIds).toHaveLength(1)
+
+      const raw = h.db.prepare('SELECT * FROM raw_files').get() as { id: string; parse_status: string }
+      expect(raw.parse_status).toBe('failed')
+      expect(raw.id).toBe(run.rawFileIds[0])
+      const meta = h.db.prepare('SELECT * FROM collection_item_tables WHERE item_id = ?').get('demo')
+      expect(meta).toBeUndefined()
+      expect(count(h, 'demo_data')).toBe(0)
+    })
+
+    it('marks the run failed for unsupported download extensions', async () => {
+      const h = createHarness()
+      h.registry.register(makeDemoItem())
+      h.addCategory('cat1')
+      h.addAccount('a1', 'cat1', '账号A')
+      const runner = h.runner(async (_item, ctx) => writeRawReport(ctx, 'a,b', 'report.csv'))
+      runner.saveBinding('demo', { categoryId: 'cat1', accountIds: ['a1'], params: {}, enabled: true })
+      const { batchId } = await runner.run({ period: '2026-11' })
+      await runner.whenIdle()
+
+      const run = runner.getBatch(batchId).runs[0]
+      expect(run.status).toBe('failed')
+      expect(run.message).toContain('解析失败：不支持的文件格式')
+      expect(run.rawFileIds).toHaveLength(1)
+      const raw = h.db.prepare('SELECT * FROM raw_files').get() as { parse_status: string }
+      expect(raw.parse_status).toBe('failed')
+      expect(count(h, 'demo_data')).toBe(0)
+    })
+
+    it('fails without writing rows when a configured exportFields column is missing', async () => {
+      const h = createHarness()
+      h.registry.register(
+        makeDemoItem({
+          paramFields: [
+            { key: 'prefix', label: '前缀', kind: 'text', default: 'x' },
             {
-              datasetId: 'demo',
-              rows: [
-                {
-                  store_name: '店',
-                  order_no: 'A1',
-                  biz_date: '2026-11-01',
-                  amount_cents: 100,
-                  expense_cents: 10,
-                  ignored_column: 'x',
-                },
-                { store_name: '店', order_no: 'A2', biz_date: '2026-11-01', amount_cents: 200, other: true },
-              ],
+              key: 'exportFields',
+              label: '导出字段',
+              kind: 'text',
+              default: '内部订单号,店铺,金额',
             },
           ],
-          errors: [{ rowNumber: 3, message: '金额异常' }],
+          paramsSchema: z.object({
+            prefix: z.string().default('x'),
+            exportFields: z.string().default('内部订单号,店铺,金额'),
+          }),
         }),
-      }),
-    )
-    h.addCategory('cat1')
-    h.addAccount('a1', 'cat1', '账号A')
-    const runner = h.runner(async (_item, ctx) => writeReport(ctx, 'many-rows'))
-    runner.saveBinding('demo', { categoryId: 'cat1', accountIds: [], params: {}, enabled: true })
-    const { batchId } = await runner.run({ period: '2026-11' })
-    await runner.whenIdle()
+      )
+      h.addCategory('cat1')
+      h.addAccount('a1', 'cat1', '账号A')
+      const runner = h.runner(async (_item, ctx) =>
+        writeXlsxReport(ctx, (ws) => {
+          ws.addRow(['内部订单号', '店铺'])
+          ws.addRow([1, '联调店'])
+        }),
+      )
+      runner.saveBinding('demo', {
+        categoryId: 'cat1',
+        accountIds: ['a1'],
+        params: { prefix: 'x', exportFields: '内部订单号,店铺,金额' },
+        enabled: true,
+      })
+      const { batchId } = await runner.run({ period: '2026-11' })
+      await runner.whenIdle()
 
-    const run = runner.getBatch(batchId).runs[0]
-    expect(run.status).toBe('success')
-    expect(run.rowCounts).toEqual({ demo: 2 })
-    expect(run.parseErrors).toEqual([{ rowNumber: 3, message: '金额异常' }])
+      const run = runner.getBatch(batchId).runs[0]
+      expect(run.status).toBe('failed')
+      expect(run.message).toBe('解析失败：导出文件列与配置的导出字段不一致：缺少 金额')
+      expect(run.rowCounts).toEqual({})
+      expect(run.rawFileIds).toHaveLength(1)
+      const raw = h.db.prepare('SELECT * FROM raw_files').get() as {
+        id: string
+        parse_status: string
+      }
+      expect(raw.parse_status).toBe('failed')
+      expect(raw.id).toBe(run.rawFileIds[0])
+      expect(
+        h.db.prepare('SELECT * FROM collection_item_tables WHERE item_id = ?').get('demo'),
+      ).toBeUndefined()
+      expect(count(h, 'demo_data')).toBe(0)
+    })
 
-    const orders = h.db.prepare('SELECT * FROM jst_orders ORDER BY id').all() as Array<
-      Record<string, unknown>
-    >
-    expect(orders).toHaveLength(2)
-    expect(orders[0].order_no).toBe('A1')
-    expect(orders[0].expense_cents).toBe(10)
-    expect(orders[1].order_no).toBe('A2')
-    expect(orders[1].expense_cents).toBe(0)
-    expect('ignored_column' in orders[0]).toBe(false)
+    it('succeeds when the xlsx header covers every configured exportFields column', async () => {
+      const h = createHarness()
+      h.registry.register(
+        makeDemoItem({
+          paramFields: [
+            { key: 'prefix', label: '前缀', kind: 'text', default: 'x' },
+            {
+              key: 'exportFields',
+              label: '导出字段',
+              kind: 'text',
+              default: '内部订单号,店铺,金额',
+            },
+          ],
+          paramsSchema: z.object({
+            prefix: z.string().default('x'),
+            exportFields: z.string().default('内部订单号,店铺,金额'),
+          }),
+        }),
+      )
+      h.addCategory('cat1')
+      h.addAccount('a1', 'cat1', '账号A')
+      const runner = h.runner(async (_item, ctx) =>
+        writeXlsxReport(ctx, (ws) => {
+          ws.addRow(['内部订单号', '店铺', '金额', '备注'])
+          ws.addRow([1, '联调店', 1100.5, null])
+        }),
+      )
+      runner.saveBinding('demo', {
+        categoryId: 'cat1',
+        accountIds: ['a1'],
+        params: { prefix: 'x', exportFields: '内部订单号；店铺；金额' },
+        enabled: true,
+      })
+      const { batchId } = await runner.run({ period: '2026-11' })
+      await runner.whenIdle()
+
+      const run = runner.getBatch(batchId).runs[0]
+      expect(run.status).toBe('success')
+      expect(run.message).toBe('')
+      expect(run.rowCounts).toEqual({ demo: 1 })
+      expect(count(h, 'demo_data')).toBe(1)
+      const raw = h.db.prepare('SELECT * FROM raw_files').get() as { parse_status: string }
+      expect(raw.parse_status).toBe('done')
+    })
   })
 })

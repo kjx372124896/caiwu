@@ -1,30 +1,29 @@
+import { z } from 'zod'
 import type { CollectionItem } from '../types'
-import { JST_PARAM_FIELDS, jstParamsSchema, parseJstInput, pendingScript } from './jstShared'
-
-const ITEM_NAME = '聚水潭-订单明细'
+import { DEFAULT_JST_EXPORT_FIELDS_TEXT } from './jstExportConfig'
+import { buildJstOrdersScript } from './jstOrdersScript'
 
 export const jstOrdersItem: CollectionItem = {
   id: 'jst-orders',
-  name: ITEM_NAME,
-  description: '从聚水潭采集订单明细（店铺、订单号、业务日期、金额、支出）并解析入库',
+  name: '聚水潭-订单明细',
+  description:
+    '通过聚水潭导出订单页面（exportOrder）按付款时间筛选并导出订单明细，返回 Excel 原样入库',
   categoryHint: '聚水潭',
-  paramFields: JST_PARAM_FIELDS,
-  paramsSchema: jstParamsSchema({ withExpense: true }),
-  datasets: [
+  paramFields: [
     {
-      id: 'jst-orders',
-      title: '聚水潭订单明细',
-      itemId: 'jst-orders',
-      table: 'jst_orders',
-      columns: [
-        { key: 'store_name', label: '店铺', kind: 'text' },
-        { key: 'order_no', label: '订单号', kind: 'text' },
-        { key: 'biz_date', label: '业务日期', kind: 'date' },
-        { key: 'amount_cents', label: '金额', kind: 'money' },
-        { key: 'expense_cents', label: '支出', kind: 'money' },
-      ],
+      key: 'exportFields',
+      label: '导出字段（逗号分隔）',
+      kind: 'text',
+      default: DEFAULT_JST_EXPORT_FIELDS_TEXT,
     },
   ],
-  buildScript: () => pendingScript(ITEM_NAME),
-  parse: (input) => parseJstInput(input, { datasetId: 'jst-orders', withExpense: true }),
+  paramsSchema: z.object({
+    exportFields: z.preprocess(
+      (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+      z.string().trim().default(DEFAULT_JST_EXPORT_FIELDS_TEXT),
+    ),
+  }),
+  tableName: 'jst_orders_data',
+  tableTitle: '聚水潭订单明细',
+  buildScript: buildJstOrdersScript,
 }
