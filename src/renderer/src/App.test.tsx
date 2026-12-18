@@ -116,7 +116,9 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: '财务统计' }))
     expect(screen.getByRole('heading', { name: '财务统计' })).toBeInTheDocument()
-    expect(screen.getByText('开发中')).toBeInTheDocument()
+    expect(
+      await screen.findByText('暂无统计结果，请先采集数据后运行统计'),
+    ).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '账号管理' }))
     expect(await screen.findByRole('heading', { name: '分类与关联' })).toBeInTheDocument()

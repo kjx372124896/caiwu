@@ -3,6 +3,7 @@ import { APP_INFO } from '../../core/info'
 import AccountsPage from './pages/AccountsPage'
 import CollectionPage from './pages/CollectionPage'
 import DataPage from './pages/DataPage'
+import StatisticsPage from './pages/StatisticsPage'
 
 type NavKey = 'accounts' | 'collection' | 'data' | 'statistics'
 
@@ -58,12 +59,7 @@ export function App(): JSX.Element {
         {active === 'accounts' && <AccountsPage />}
         {active === 'collection' && <CollectionPage />}
         {active === 'data' && <DataPage />}
-        {active === 'statistics' && (
-          <div className="placeholder">
-            <h2>财务统计</h2>
-            <p>开发中</p>
-          </div>
-        )}
+        {active === 'statistics' && <StatisticsPage />}
       </main>
     </div>
   )
