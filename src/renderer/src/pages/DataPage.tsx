@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type JSX } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
 import type {
   DatasetColumn,
   DatasetDef,
@@ -10,13 +10,14 @@ import type {
   CollectionBatchSummary,
   CollectionRun,
 } from '../../../core/collection/runner'
-import { formatCents } from '../../../core/money'
+import ColumnSettings from '../components/ColumnSettings'
+import MonthPicker from '../components/MonthPicker'
 import { formatDateTime } from '../utils'
 
 type TabKey = 'datasets' | 'rawFiles' | 'batches'
 
 const TABS: ReadonlyArray<{ key: TabKey; label: string }> = [
-  { key: 'datasets', label: '数据集' },
+  { key: 'datasets', label: '数据表' },
   { key: 'rawFiles', label: '原始报表' },
   { key: 'batches', label: '采集记录' },
 ]
@@ -51,14 +52,40 @@ function baseName(path: string): string {
   return parts.length > 0 ? parts[parts.length - 1] : path
 }
 
-function formatCell(column: DatasetColumn, value: string | number | null | undefined): string {
+function formatCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return ''
-  if (column.kind === 'money' && typeof value === 'number') return `¥${formatCents(value)}`
   return String(value)
 }
 
-function firstTextColumn(dataset: DatasetDef | null): DatasetColumn | undefined {
-  return dataset?.columns.find((column) => column.kind === 'text')
+const HIDDEN_COLUMNS_STORAGE_PREFIX = 'data-page:hidden-columns:'
+
+function columnWidth(label: string): number {
+  return Math.min(220, Math.max(96, label.length * 14 + 32))
+}
+
+function loadHiddenColumnKeys(datasetId: string, columns: DatasetColumn[]): string[] {
+  try {
+    const raw = localStorage.getItem(HIDDEN_COLUMNS_STORAGE_PREFIX + datasetId)
+    if (!raw) return []
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    const knownKeys = new Set(columns.map((column) => column.key))
+    return parsed.filter(
+      (item): item is string => typeof item === 'string' && knownKeys.has(item),
+    )
+  } catch {
+    return []
+  }
+}
+
+function saveHiddenColumnKeys(datasetId: string, hiddenKeys: string[]): void {
+  try {
+    const storageKey = HIDDEN_COLUMNS_STORAGE_PREFIX + datasetId
+    if (hiddenKeys.length === 0) localStorage.removeItem(storageKey)
+    else localStorage.setItem(storageKey, JSON.stringify(hiddenKeys))
+  } catch {
+    // localStorage may be unavailable; column visibility still works in memory.
+  }
 }
 
 function buildQueryInput(
@@ -69,15 +96,14 @@ function buildQueryInput(
 ): {
   datasetId: string
   period?: string
-  filters?: Record<string, string>
+  keyword?: string
   limit: number
   offset: number
 } {
-  const textColumn = firstTextColumn(dataset)
   return {
     datasetId: dataset.id,
     period: period || undefined,
-    filters: keyword && textColumn ? { [textColumn.key]: keyword } : undefined,
+    keyword: keyword || undefined,
     limit: PAGE_SIZE,
     offset,
   }
@@ -106,13 +132,14 @@ function DatasetsView(): JSX.Element {
   const [appliedKeyword, setAppliedKeyword] = useState('')
   const [offset, setOffset] = useState(0)
   const [result, setResult] = useState<DatasetQueryResult | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [hiddenKeys, setHiddenKeys] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
 
   const selected = datasets.find((dataset) => dataset.id === selectedId) ?? null
-  const textColumn = firstTextColumn(selected)
 
   const runQuery = async (
     dataset: DatasetDef,
@@ -122,6 +149,7 @@ function DatasetsView(): JSX.Element {
   ): Promise<void> => {
     const seq = ++requestSeqRef.current
     setError(null)
+    setLoading(true)
     try {
       const next = await window.workbench.data.queryDataset(
         buildQueryInput(dataset, period, keyword, nextOffset),
@@ -129,8 +157,12 @@ function DatasetsView(): JSX.Element {
       if (!mountedRef.current || seq !== requestSeqRef.current) return
       setResult(next)
       setOffset(nextOffset)
+      setLoading(false)
     } catch (err) {
-      if (mountedRef.current && seq === requestSeqRef.current) setError(errorMessage(err))
+      if (mountedRef.current && seq === requestSeqRef.current) {
+        setError(errorMessage(err))
+        setLoading(false)
+      }
     }
   }
 
@@ -150,6 +182,7 @@ function DatasetsView(): JSX.Element {
           setAppliedPeriod('')
           setAppliedKeyword('')
           setOffset(0)
+          setHiddenKeys(loadHiddenColumnKeys(first.id, first.columns))
           await runQuery(first, '', '', 0)
         }
       } catch (err) {
@@ -172,16 +205,39 @@ function DatasetsView(): JSX.Element {
     setAppliedKeyword('')
     setOffset(0)
     setResult(null)
+    setHiddenKeys(loadHiddenColumnKeys(dataset.id, dataset.columns))
     void runQuery(dataset, '', '', 0)
   }
 
-  const handleSearch = (): void => {
+  const handleSearch = (event?: FormEvent<HTMLFormElement>): void => {
+    event?.preventDefault()
     if (!selected) return
     const period = periodInput
-    const keyword = textColumn ? keywordInput : ''
+    const keyword = keywordInput
     setAppliedPeriod(period)
     setAppliedKeyword(keyword)
+    setOffset(0)
     void runQuery(selected, period, keyword, 0)
+  }
+
+  const handleReset = (): void => {
+    if (!selected) return
+    setPeriodInput('')
+    setKeywordInput('')
+    setAppliedPeriod('')
+    setAppliedKeyword('')
+    setOffset(0)
+    void runQuery(selected, '', '', 0)
+  }
+
+  const handleColumnSettingsChange = (nextVisibleKeys: string[]): void => {
+    if (!selected) return
+    const nextVisible = new Set(nextVisibleKeys)
+    const hidden = selected.columns
+      .filter((column) => !nextVisible.has(column.key))
+      .map((column) => column.key)
+    setHiddenKeys(hidden)
+    saveHiddenColumnKeys(selected.id, hidden)
   }
 
   const handlePrev = (): void => {
@@ -196,6 +252,23 @@ function DatasetsView(): JSX.Element {
     void runQuery(selected, appliedPeriod, appliedKeyword, offset + PAGE_SIZE)
   }
 
+  const selectedColumns = selected?.columns ?? []
+  const columns = result?.columns ?? selectedColumns
+  const visibleColumns = columns.filter((column) => !hiddenKeys.includes(column.key))
+  const visibleColumnKeys = visibleColumns.map((column) => column.key)
+  const totalWidth = visibleColumns.reduce(
+    (sum, column) => sum + columnWidth(column.label),
+    0,
+  )
+  const hasAppliedFilters = appliedPeriod !== '' || appliedKeyword !== ''
+  const rangeLabel = result
+    ? result.rows.length === 0
+      ? `共 ${result.total} 条`
+      : `第 ${offset + 1}–${offset + result.rows.length} 条，共 ${result.total} 条`
+    : ''
+  const page = result ? Math.floor(offset / PAGE_SIZE) + 1 : 1
+  const pageCount = result ? Math.max(1, Math.ceil(result.total / PAGE_SIZE)) : 1
+
   return (
     <>
       {error && (
@@ -205,10 +278,10 @@ function DatasetsView(): JSX.Element {
       )}
 
       <div className="dataset-layout">
-        <aside className="card dataset-list-pane" aria-label="数据集列表">
-          <h3>数据集列表</h3>
+        <aside className="card dataset-list-pane" aria-label="数据表列表">
+          <h3>数据表列表</h3>
           {datasets.length === 0 ? (
-            <p className="empty-hint">暂无数据集</p>
+            <p className="empty-hint">暂无数据表</p>
           ) : (
             <ul className="dataset-list">
               {datasets.map((dataset) => {
@@ -221,7 +294,10 @@ function DatasetsView(): JSX.Element {
                       aria-pressed={isActive}
                       onClick={() => handleSelect(dataset)}
                     >
-                      {dataset.title}
+                      <span className="dataset-item-title">{dataset.title}</span>
+                      <span className="dataset-item-meta">
+                        {dataset.columns.length} 个字段
+                      </span>
                     </button>
                   </li>
                 )
@@ -230,64 +306,176 @@ function DatasetsView(): JSX.Element {
           )}
         </aside>
 
-        <section className="card dataset-result-pane" aria-label="数据集查询">
+        <section
+          className={
+            loading && result
+              ? 'card dataset-result-pane loading'
+              : 'card dataset-result-pane'
+          }
+          aria-label="数据表查询"
+        >
           {selected ? (
             <>
-              <div className="toolbar dataset-toolbar">
-                <label htmlFor="dataset-period">账期</label>
-                <input
-                  id="dataset-period"
-                  className="period-input"
-                  value={periodInput}
-                  placeholder="全部"
-                  onChange={(e) => setPeriodInput(e.target.value)}
+              <header className="dataset-panel-header">
+                <div className="dataset-panel-title">
+                  <h3>{selected.title}</h3>
+                  <span className="dataset-field-count">
+                    {selected.columns.length} 个字段
+                  </span>
+                </div>
+                <ColumnSettings
+                  columns={columns}
+                  visibleKeys={visibleColumnKeys}
+                  onChange={handleColumnSettingsChange}
                 />
-                {textColumn && (
-                  <>
-                    <label htmlFor="dataset-keyword">关键词</label>
-                    <input
-                      id="dataset-keyword"
-                      className="keyword-input"
-                      type="text"
-                      value={keywordInput}
-                      placeholder={`按${textColumn.label}筛选`}
-                      onChange={(e) => setKeywordInput(e.target.value)}
+              </header>
+
+              <form className="toolbar dataset-toolbar" onSubmit={handleSearch}>
+                <label htmlFor="dataset-period">账期</label>
+                <MonthPicker
+                  id="dataset-period"
+                  value={periodInput}
+                  onChange={setPeriodInput}
+                  placeholder="全部"
+                  allowClear
+                />
+                <label htmlFor="dataset-keyword">关键词</label>
+                <div className="dataset-search-field">
+                  <svg
+                    className="dataset-search-icon"
+                    viewBox="0 0 16 16"
+                    width="14"
+                    height="14"
+                    aria-hidden="true"
+                    focusable="false"
+                  >
+                    <circle
+                      cx="7"
+                      cy="7"
+                      r="4.5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
                     />
-                  </>
-                )}
-                <button type="button" className="primary-button" onClick={handleSearch}>
+                    <line
+                      x1="10.5"
+                      y1="10.5"
+                      x2="14"
+                      y2="14"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                  <input
+                    id="dataset-keyword"
+                    className="keyword-input"
+                    type="text"
+                    value={keywordInput}
+                    placeholder="搜索全部字段"
+                    onChange={(e) => setKeywordInput(e.target.value)}
+                  />
+                </div>
+                <button type="submit" className="primary-button">
                   查询
                 </button>
-              </div>
+                {hasAppliedFilters && (
+                  <button type="button" className="ghost-button" onClick={handleReset}>
+                    重置
+                  </button>
+                )}
+              </form>
 
               {result ? (
                 <>
-                  <table className="data-table dataset-table">
-                    <thead>
-                      <tr>
-                        {result.columns.map((column) => (
-                          <th key={column.key}>{column.label}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.rows.map((row, rowIndex) => (
-                        <tr key={rowIndex}>
-                          {result.columns.map((column) => (
-                            <td key={column.key}>{formatCell(column, row[column.key])}</td>
+                  {visibleColumns.length === 0 ? (
+                    <div className="dataset-table-scroll dataset-empty-state">
+                      <p>请在上方「列设置」中勾选要显示的列</p>
+                    </div>
+                  ) : result.rows.length === 0 ? (
+                    <div className="dataset-table-scroll dataset-empty-state">
+                      {hasAppliedFilters ? (
+                        <>
+                          <p>没有匹配的数据</p>
+                          <button
+                            type="button"
+                            className="ghost-button"
+                            onClick={handleReset}
+                          >
+                            清空筛选
+                          </button>
+                        </>
+                      ) : (
+                        <p>该数据表暂无数据</p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="dataset-table-scroll">
+                      <table
+                        className="data-table dataset-table"
+                        style={{ width: totalWidth }}
+                      >
+                        <colgroup>
+                          {visibleColumns.map((column) => (
+                            <col
+                              key={column.key}
+                              style={{ width: columnWidth(column.label) }}
+                            />
                           ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {result.rows.length === 0 && <p className="empty-hint">暂无数据</p>}
-                  <div className="pagination">
-                    <span className="result-count">{`共 ${result.total} 条`}</span>
+                        </colgroup>
+                        <thead>
+                          <tr>
+                            {visibleColumns.map((column, index) => (
+                              <th
+                                key={column.key}
+                                scope="col"
+                                className={
+                                  index === 0
+                                    ? 'cell-ellipsis sticky-col'
+                                    : 'cell-ellipsis'
+                                }
+                                title={column.label}
+                              >
+                                {column.label}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {result.rows.map((row, rowIndex) => (
+                            <tr key={rowIndex}>
+                              {visibleColumns.map((column, index) => {
+                                const value = formatCell(row[column.key])
+                                return (
+                                  <td
+                                    key={column.key}
+                                    className={
+                                      index === 0
+                                        ? 'cell-ellipsis sticky-col'
+                                        : 'cell-ellipsis'
+                                    }
+                                    title={value !== '' ? value : undefined}
+                                  >
+                                    {value}
+                                  </td>
+                                )
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  <div className="dataset-footer">
+                    <span className="result-count">{rangeLabel}</span>
                     {result.total > PAGE_SIZE && (
-                      <>
+                      <div className="dataset-pager">
                         <button type="button" disabled={offset <= 0} onClick={handlePrev}>
                           上一页
                         </button>
+                        <span className="dataset-page-indicator">
+                          {`${page} / ${pageCount}`}
+                        </span>
                         <button
                           type="button"
                           disabled={offset + PAGE_SIZE >= result.total}
@@ -295,16 +483,20 @@ function DatasetsView(): JSX.Element {
                         >
                           下一页
                         </button>
-                      </>
+                      </div>
                     )}
                   </div>
                 </>
               ) : (
-                <p className="empty-hint">加载中…</p>
+                <div className="dataset-table-scroll dataset-empty-state">
+                  <p>加载中…</p>
+                </div>
               )}
             </>
           ) : (
-            <p className="empty-hint">请选择数据集</p>
+            <div className="dataset-table-scroll dataset-empty-state">
+              <p>请选择数据表</p>
+            </div>
           )}
         </section>
       </div>
