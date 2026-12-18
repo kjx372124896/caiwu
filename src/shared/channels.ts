@@ -12,5 +12,58 @@ export const CHANNELS = {
   settings: {
     getProfileRoot: 'wb:settings:getProfileRoot',
     setProfileRoot: 'wb:settings:setProfileRoot'
+  },
+  categories: {
+    list: 'wb:categories:list',
+    create: 'wb:categories:create',
+    rename: 'wb:categories:rename',
+    updateProfilePrefix: 'wb:categories:updateProfilePrefix',
+    remove: 'wb:categories:remove'
+  },
+  categoryFields: {
+    listByCategory: 'wb:categoryFields:listByCategory',
+    create: 'wb:categoryFields:create',
+    update: 'wb:categoryFields:update',
+    remove: 'wb:categoryFields:remove'
+  },
+  relations: {
+    list: 'wb:relations:list',
+    create: 'wb:relations:create',
+    remove: 'wb:relations:remove'
+  },
+  accounts: {
+    list: 'wb:accounts:list',
+    create: 'wb:accounts:create',
+    rename: 'wb:accounts:rename',
+    updateFields: 'wb:accounts:updateFields',
+    setLinks: 'wb:accounts:setLinks',
+    refreshLoginStatus: 'wb:accounts:refreshLoginStatus',
+    remove: 'wb:accounts:remove',
+    openEnv: 'wb:accounts:openEnv'
+  },
+  collection: {
+    items: 'wb:collection:items',
+    bindings: 'wb:collection:bindings',
+    saveBinding: 'wb:collection:saveBinding',
+    run: 'wb:collection:run',
+    getBatch: 'wb:collection:getBatch',
+    listBatches: 'wb:collection:listBatches',
+    retryRun: 'wb:collection:retryRun',
+    cancelBatch: 'wb:collection:cancelBatch'
+  },
+  data: {
+    datasets: 'wb:data:datasets',
+    queryDataset: 'wb:data:queryDataset',
+    listRawFiles: 'wb:data:listRawFiles'
+  },
+  statistics: {
+    items: 'wb:statistics:items',
+    bindings: 'wb:statistics:bindings',
+    saveBinding: 'wb:statistics:saveBinding',
+    run: 'wb:statistics:run',
+    latest: 'wb:statistics:latest'
+  },
+  exceptions: {
+    setDisposition: 'wb:exceptions:setDisposition'
   }
 } as const satisfies ChannelTree
