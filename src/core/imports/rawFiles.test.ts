@@ -198,6 +198,41 @@ describe('importRawFile', () => {
     expect(existsSync(rawRoot)).toBe(false)
   })
 
+  it.each(['../evil', 'a/b', 'a\\b', '..', '.', 'nested/../x', 'bad\0name'])(
+    'rejects unsafe source %j before touching the filesystem',
+    (source) => {
+      expect(() => importRawFile(db, { ...base, source }, deps())).toThrow(
+        /path separators|\.\./,
+      )
+      expect(listAll(db)).toHaveLength(0)
+      expect(existsSync(rawRoot)).toBe(false)
+      // Nothing was written anywhere under the temp root except the original source files.
+      expect(readdirSync(root)).toEqual(['src'])
+    },
+  )
+
+  it.each(['../acc', 'a/b', 'a\\b', '..', '.', 'acc-1/../../x', 'bad\0id'])(
+    'rejects unsafe ownerId %j before touching the filesystem',
+    (ownerId) => {
+      expect(() => importRawFile(db, { ...base, ownerId }, deps())).toThrow(
+        /path separators|\.\./,
+      )
+      expect(listAll(db)).toHaveLength(0)
+      expect(existsSync(rawRoot)).toBe(false)
+      expect(readdirSync(root)).toEqual(['src'])
+    },
+  )
+
+  it('keeps single dots and spaces in source/ownerId valid', () => {
+    const imported = importRawFile(db, { ...base, source: 'custom item.v2', ownerId: 'acc.1' }, deps())
+    expect(imported.source).toBe('custom item.v2')
+    expect(imported.ownerId).toBe('acc.1')
+    expect(imported.path).toBe(
+      join(rawRoot, '2026-01', 'custom item.v2', 'account-acc.1', `${nowMs}-a.xlsx`),
+    )
+    expect(existsSync(imported.path)).toBe(true)
+  })
+
   it('rejects empty sourceFile/ownerId, blank source and non-account ownerType', () => {
     expect(() => importRawFile(db, { ...base, sourceFile: '' }, deps())).toThrow(/sourceFile/i)
     expect(() => importRawFile(db, { ...base, ownerId: '' }, deps())).toThrow(/ownerId/i)

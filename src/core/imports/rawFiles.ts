@@ -65,6 +65,19 @@ function mapRow(row: RawFileRow): RawFile {
   }
 }
 
+/** Source and ownerId become path segments under rawRoot, so reject anything that could traverse. */
+function assertSafePathSegment(value: string, field: 'source' | 'ownerId'): void {
+  if (
+    value === '.' ||
+    value.includes('..') ||
+    value.includes('/') ||
+    value.includes('\\') ||
+    value.includes('\0')
+  ) {
+    throw new Error(`Invalid ${field} "${value}": must not contain path separators or ".."`)
+  }
+}
+
 export function importRawFile(
   db: Db,
   input: ImportRawFileInput,
@@ -74,10 +87,14 @@ export function importRawFile(
     throw new Error(`Invalid period "${input.period}": expected YYYY-MM`)
   }
   if (!input.sourceFile) throw new Error('sourceFile is required')
-  if (!input.ownerId) throw new Error('ownerId is required')
+  if (typeof input.ownerId !== 'string' || !input.ownerId.trim()) {
+    throw new Error('ownerId is required')
+  }
   if (typeof input.source !== 'string' || !input.source.trim()) {
     throw new Error('source is required')
   }
+  assertSafePathSegment(input.source, 'source')
+  assertSafePathSegment(input.ownerId, 'ownerId')
   if (!OWNER_TYPES.has(input.ownerType)) throw new Error(`Invalid ownerType "${input.ownerType}"`)
 
   const bytes = readFileSync(input.sourceFile)
