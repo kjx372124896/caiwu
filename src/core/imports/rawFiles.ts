@@ -3,13 +3,16 @@ import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { type Db, transaction } from '../db/database'
 
+/** Any non-empty collection item id, e.g. 'jst-orders'. */
+export type RawFileSource = string
+
 export interface RawFile {
   id: string
   path: string
   sha256: string
   source: string
   period: string
-  ownerType: 'account' | 'store'
+  ownerType: 'account'
   ownerId: string
   batchId: string
   isCurrent: boolean
@@ -20,15 +23,14 @@ export interface RawFile {
 export interface ImportRawFileInput {
   sourceFile: string
   rawRoot: string
-  source: 'jst_order' | 'jst_refund'
+  source: RawFileSource
   period: string
-  ownerType: 'account' | 'store'
+  ownerType: 'account'
   ownerId: string
 }
 
 const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
-const SOURCES = new Set(['jst_order', 'jst_refund'])
-const OWNER_TYPES = new Set(['account', 'store'])
+const OWNER_TYPES = new Set<string>(['account'])
 
 const COLUMNS =
   'id, path, sha256, source, period, owner_type, owner_id, batch_id, is_current, parse_status, imported_at'
@@ -73,7 +75,9 @@ export function importRawFile(
   }
   if (!input.sourceFile) throw new Error('sourceFile is required')
   if (!input.ownerId) throw new Error('ownerId is required')
-  if (!SOURCES.has(input.source)) throw new Error(`Invalid source "${input.source}"`)
+  if (typeof input.source !== 'string' || !input.source.trim()) {
+    throw new Error('source is required')
+  }
   if (!OWNER_TYPES.has(input.ownerType)) throw new Error(`Invalid ownerType "${input.ownerType}"`)
 
   const bytes = readFileSync(input.sourceFile)

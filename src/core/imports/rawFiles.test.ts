@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { migrate, openDatabase, type Db } from '../db/database'
-import { importRawFile, type RawFile } from './rawFiles'
+import { importRawFile, type ImportRawFileInput, type RawFile } from './rawFiles'
 
 const sha256 = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex')
 
@@ -34,14 +34,7 @@ describe('importRawFile', () => {
   let ids: string[]
   let newId: () => string
   let nowMs: number
-  let base: {
-    sourceFile: string
-    rawRoot: string
-    source: 'jst_order'
-    period: string
-    ownerType: 'account'
-    ownerId: string
-  }
+  let base: ImportRawFileInput
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'rawfiles-'))
@@ -64,7 +57,7 @@ describe('importRawFile', () => {
     base = {
       sourceFile: fileA,
       rawRoot,
-      source: 'jst_order',
+      source: 'jst-orders',
       period: '2026-01',
       ownerType: 'account',
       ownerId: 'acc-1',
@@ -80,7 +73,7 @@ describe('importRawFile', () => {
 
   it('first import copies the file under rawRoot and marks it current and pending', () => {
     const first = importRawFile(db, base, deps())
-    const expectedDir = join(rawRoot, '2026-01', 'jst_order', 'account-acc-1')
+    const expectedDir = join(rawRoot, '2026-01', 'jst-orders', 'account-acc-1')
     const expectedPath = join(expectedDir, `${nowMs}-a.xlsx`)
 
     expect(first.path).toBe(expectedPath)
@@ -91,7 +84,7 @@ describe('importRawFile', () => {
     expect(first.id).toBe('rf-1')
     expect(first.batchId).toBe('batch-1')
     expect(first.sha256).toBe(sha256(fileA))
-    expect(first.source).toBe('jst_order')
+    expect(first.source).toBe('jst-orders')
     expect(first.period).toBe('2026-01')
     expect(first.ownerType).toBe('account')
     expect(first.ownerId).toBe('acc-1')
@@ -104,6 +97,25 @@ describe('importRawFile', () => {
     expect(rows[0]).toEqual(first)
   })
 
+  it('accepts any non-empty source id and keeps version scopes separate per source', () => {
+    const refunds = importRawFile(db, { ...base, source: 'jst-refunds' }, deps())
+    expect(refunds.id).toBe('rf-1')
+    expect(refunds.source).toBe('jst-refunds')
+    expect(refunds.path).toBe(join(rawRoot, '2026-01', 'jst-refunds', 'account-acc-1', `${nowMs}-a.xlsx`))
+    expect(refunds.isCurrent).toBe(true)
+
+    const custom = importRawFile(db, { ...base, source: 'custom item.v2' }, deps())
+    expect(custom.source).toBe('custom item.v2')
+    expect(custom.path).toBe(join(rawRoot, '2026-01', 'custom item.v2', 'account-acc-1', `${nowMs}-a.xlsx`))
+    expect(custom.isCurrent).toBe(true)
+
+    // Same content under a different source is a different row and does not supersede another source.
+    const orders = importRawFile(db, base, deps())
+    expect(orders.source).toBe('jst-orders')
+    expect(orders.id).toBe('rf-3')
+    expect(listAll(db).filter((f) => f.isCurrent).map((f) => f.id)).toEqual(['rf-1', 'rf-2', 'rf-3'])
+  })
+
   it('re-importing the same content returns the same row without copying and keeps one current', () => {
     const first = importRawFile(db, base, deps())
     const firstPath = first.path
@@ -114,7 +126,7 @@ describe('importRawFile', () => {
     expect(again.id).toBe(first.id)
     expect(listAll(db)).toHaveLength(1)
     expect(listAll(db).filter((f) => f.isCurrent).map((f) => f.id)).toEqual([first.id])
-    const dir = join(rawRoot, '2026-01', 'jst_order', 'account-acc-1')
+    const dir = join(rawRoot, '2026-01', 'jst-orders', 'account-acc-1')
     expect(readdirSync(dir)).toEqual([basename(firstPath)])
   })
 
@@ -126,7 +138,7 @@ describe('importRawFile', () => {
     expect(second.id).toBe('rf-2')
     expect(second.isCurrent).toBe(true)
     expect(second.sha256).toBe(sha256(fileB))
-    expect(second.path).toBe(join(rawRoot, '2026-01', 'jst_order', 'account-acc-1', `${nowMs}-b.xlsx`))
+    expect(second.path).toBe(join(rawRoot, '2026-01', 'jst-orders', 'account-acc-1', `${nowMs}-b.xlsx`))
     expect(existsSync(second.path)).toBe(true)
 
     const rows = listAll(db)
@@ -152,7 +164,7 @@ describe('importRawFile', () => {
     expect(listAll(db)).toHaveLength(2)
     expect(listAll(db).filter((f) => f.isCurrent).map((f) => f.id)).toEqual([second.id])
     expect(listAll(db).find((f) => f.id === second.id)!.isCurrent).toBe(true)
-    const dir = join(rawRoot, '2026-01', 'jst_order', 'account-acc-1')
+    const dir = join(rawRoot, '2026-01', 'jst-orders', 'account-acc-1')
     expect(readdirSync(dir)).toHaveLength(2)
   })
 
@@ -160,7 +172,7 @@ describe('importRawFile', () => {
     const first = importRawFile(db, base, deps())
     const otherOwner = importRawFile(db, { ...base, ownerId: 'acc-2' }, deps())
     expect(otherOwner.isCurrent).toBe(true)
-    expect(otherOwner.path).toBe(join(rawRoot, '2026-01', 'jst_order', 'account-acc-2', `${nowMs}-a.xlsx`))
+    expect(otherOwner.path).toBe(join(rawRoot, '2026-01', 'jst-orders', 'account-acc-2', `${nowMs}-a.xlsx`))
     expect(listAll(db).filter((f) => f.isCurrent).map((f) => f.id)).toEqual([first.id, otherOwner.id])
   })
 
@@ -186,23 +198,30 @@ describe('importRawFile', () => {
     expect(existsSync(rawRoot)).toBe(false)
   })
 
-  it('rejects empty sourceFile/ownerId and invalid source/ownerType', () => {
+  it('rejects empty sourceFile/ownerId, blank source and non-account ownerType', () => {
     expect(() => importRawFile(db, { ...base, sourceFile: '' }, deps())).toThrow(/sourceFile/i)
     expect(() => importRawFile(db, { ...base, ownerId: '' }, deps())).toThrow(/ownerId/i)
+    expect(() => importRawFile(db, { ...base, source: '' }, deps())).toThrow(/source is required/)
+    expect(() => importRawFile(db, { ...base, source: '   ' }, deps())).toThrow(/source is required/)
+    expect(() => importRawFile(db, { ...base, source: '\t\n' }, deps())).toThrow(/source is required/)
     expect(() =>
-      importRawFile(db, { ...base, source: 'other' as typeof base.source }, deps()),
-    ).toThrow(/source/i)
+      importRawFile(db, { ...base, source: 123 as unknown as string }, deps()),
+    ).toThrow(/source is required/)
     expect(() =>
-      importRawFile(db, { ...base, ownerType: 'other' as typeof base.ownerType }, deps()),
+      importRawFile(db, { ...base, ownerType: 'store' as unknown as 'account' }, deps()),
+    ).toThrow(/ownerType/i)
+    expect(() =>
+      importRawFile(db, { ...base, ownerType: 'other' as unknown as 'account' }, deps()),
     ).toThrow(/ownerType/i)
     expect(listAll(db)).toHaveLength(0)
+    expect(existsSync(rawRoot)).toBe(false)
   })
 
   it('removes the copied file if the database write fails', () => {
     db.exec("CREATE TRIGGER fail_raw_files BEFORE INSERT ON raw_files BEGIN SELECT RAISE(ABORT, 'boom'); END")
     expect(() => importRawFile(db, base, deps())).toThrow(/boom/)
     expect(listAll(db)).toHaveLength(0)
-    const dir = join(rawRoot, '2026-01', 'jst_order', 'account-acc-1')
+    const dir = join(rawRoot, '2026-01', 'jst-orders', 'account-acc-1')
     expect(existsSync(dir) ? readdirSync(dir) : []).toEqual([])
   })
 
