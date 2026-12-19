@@ -1,6 +1,15 @@
+import { randomUUID } from 'node:crypto'
+import { createReadStream, mkdirSync, rmSync } from 'node:fs'
+import { createWriteStream } from 'node:fs'
+import { join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import multipart from '@fastify/multipart'
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
+import { BUILTIN_COLLECTION_ITEMS } from '../core/collection/items/index'
+import { createCollectionRegistry, type CollectionRegistry } from '../core/collection/registry'
 import type { CollectionItem } from '../core/collection/types'
 import { createAuthService, type AuthUser } from './auth/auth'
+import { getRawFileDownload, hasAccountData, importRawFileAndIngest } from './data/rawFiles'
 import type { PgDb } from './db/pgDb'
 import { HttpError } from './httpError'
 
@@ -34,6 +43,9 @@ export function createServer(opts: CreateServerOptions): FastifyInstance {
     newId: opts.newId,
     sessionTtlDays: opts.sessionTtlDays,
   })
+  const registry: CollectionRegistry = createCollectionRegistry()
+  for (const item of opts.items ?? BUILTIN_COLLECTION_ITEMS) registry.register(item)
+  const newId = opts.newId ?? (() => randomUUID())
 
   const guard = async (request: FastifyRequest): Promise<void> => {
     const token = tokenFrom(request)
@@ -81,6 +93,88 @@ export function createServer(opts: CreateServerOptions): FastifyInstance {
 
   app.get('/api/auth/me', { preHandler: guard }, async (request) => {
     return { result: request.user }
+  })
+
+  app.register(multipart, { limits: { fileSize: 100 * 1024 * 1024 } })
+
+  app.post('/api/raw-files', { preHandler: guard }, async (request) => {
+    const fields: Record<string, string> = {}
+    let tempPath: string | null = null
+    let uploadedName = ''
+    const tmpDir = join(opts.dataDir, 'tmp')
+    mkdirSync(tmpDir, { recursive: true })
+    try {
+      const parts = request.parts()
+      for await (const part of parts) {
+        if (part.type === 'file') {
+          if (tempPath !== null) {
+            part.file.resume()
+            continue
+          }
+          uploadedName = part.filename ?? ''
+          tempPath = join(tmpDir, newId())
+          await pipeline(part.file, createWriteStream(tempPath))
+        } else {
+          fields[part.fieldname] = String(part.value ?? '')
+        }
+      }
+      if (tempPath === null) throw new HttpError(400, 'BAD_REQUEST', '缺少上传文件')
+      const itemId = fields.itemId ?? ''
+      const period = fields.period ?? ''
+      const accountId = fields.accountId ?? ''
+      const accountName = fields.accountName ?? ''
+      const fileName = fields.fileName || uploadedName || 'file'
+      let params: Record<string, unknown> = {}
+      if (fields.params) {
+        try {
+          params = JSON.parse(fields.params) as Record<string, unknown>
+        } catch {
+          throw new HttpError(400, 'BAD_REQUEST', '参数格式错误')
+        }
+      }
+      const result = await importRawFileAndIngest(
+        opts.db,
+        registry,
+        {
+          sourceFile: tempPath,
+          fileName,
+          source: itemId,
+          period,
+          ownerType: 'account',
+          ownerId: accountId,
+          ownerName: accountName,
+          uploadUserId: request.user?.id ?? null,
+          params,
+        },
+        { dataDir: opts.dataDir, now: opts.now, newId: opts.newId },
+      )
+      return { result }
+    } finally {
+      if (tempPath) rmSync(tempPath, { force: true })
+    }
+  })
+
+  app.post('/api/data/hasAccountData', { preHandler: guard }, async (request) => {
+    const body = request.body as { accountId?: unknown } | undefined
+    if (typeof body?.accountId !== 'string' || !body.accountId) {
+      throw new HttpError(400, 'BAD_REQUEST', '缺少账号编号')
+    }
+    return { result: { hasData: await hasAccountData(opts.db, body.accountId) } }
+  })
+
+  app.get('/api/raw-files/:id/download', { preHandler: guard }, async (request, reply) => {
+    const { id } = request.params as { id: string }
+    try {
+      const file = await getRawFileDownload(opts.db, opts.dataDir, id)
+      reply.header('Content-Type', 'application/octet-stream')
+      reply.header(
+        'Content-Disposition',
+        `attachment; filename*=UTF-8''${encodeURIComponent(file.fileName)}`,
+      )
+      return reply.send(createReadStream(file.absolutePath))
+    } catch (err) {
+      throw new HttpError(404, 'NOT_FOUND', err instanceof Error ? err.message : String(err))
+    }
   })
 
   return app
