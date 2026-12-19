@@ -336,22 +336,17 @@ export function createWorkbenchApp(options: {
       const stores = accounts
         .list({ categoryId: binding.storeCategoryId })
         .map((account) => ({ id: account.id, name: account.name }))
-      let params: unknown
       try {
-        params = item.paramsSchema.parse(binding.params)
-      } catch (err) {
-        // Invalid stored params: record a failed run for this item and keep going.
-        const message = err instanceof Error ? err.message : String(err)
-        const ts = now().toISOString()
-        db.prepare(
-          `INSERT INTO statistics_runs
-             (id, item_id, period, params_json, status, error, details_json, started_at, finished_at)
-           VALUES (?, ?, ?, '{}', 'failed', ?, '[]', ?, ?)`,
-        ).run(newId(), item.id, period, message, ts, ts)
-        continue
-      }
-      try {
-        const { runId } = await runStatistic(db, item, { period, params, stores }, { now, newId })
+        const { runId } = await runStatistic(
+          db,
+          item,
+          { period, params: binding.params, stores },
+          {
+            compute: (computeInput) => getServerClient().computeStatistic(computeInput),
+            now,
+            newId,
+          },
+        )
         runIds[item.id] = runId
       } catch {
         // runStatistic records the failed run itself; keep going with the remaining items.

@@ -3,7 +3,6 @@ import { type Db, transaction } from '../db/database'
 import type {
   ExceptionInput,
   Metric,
-  StatContext,
   StatItem,
   StatResult,
   StoreAccount,
@@ -89,42 +88,54 @@ export function exceptionBizKey(
   return `${itemId}|${period}|${ex.type}|${ex.storeId ?? '-'}|${ex.refKey}`
 }
 
+export type StatCompute = (input: {
+  itemId: string
+  period: string
+  params: unknown
+  stores: StoreAccount[]
+}) => Promise<StatResult>
+
 export async function runStatistic(
   db: Db,
   item: StatItem<any>,
   input: { period: string; params: unknown; stores: StoreAccount[] },
-  deps?: { now?: () => Date; newId?: () => string },
+  deps: { compute: StatCompute; now?: () => Date; newId?: () => string },
 ): Promise<{ runId: string; result: StatResult }> {
-  const now = deps?.now ?? (() => new Date())
-  const newId = deps?.newId ?? randomUUID
+  const now = deps.now ?? (() => new Date())
+  const newId = deps.newId ?? randomUUID
 
   const { period } = input
   if (!PERIOD_RE.test(period)) throw new Error(`无效的期间 period：${period}`)
-  const parsed = item.paramsSchema.parse(input.params)
-
-  const logs: string[] = []
-  const ctx: StatContext = {
-    period,
-    db,
-    stores: input.stores,
-    log: (msg) => {
-      logs.push(msg)
-    },
-  }
 
   const startedAt = now().toISOString()
-  let result: StatResult
-  try {
-    result = await item.run(ctx, parsed)
-  } catch (err) {
+  const recordFailed = (error: unknown, paramsJson: string): void => {
     const finishedAt = now().toISOString()
-    const message = err instanceof Error ? err.message : String(err)
-    const runId = newId()
+    const message = error instanceof Error ? error.message : String(error)
     db.prepare(
       `INSERT INTO statistics_runs
          (id, item_id, period, params_json, status, error, details_json, started_at, finished_at)
        VALUES (?, ?, ?, ?, 'failed', ?, '[]', ?, ?)`,
-    ).run(runId, item.id, period, safeParamsJson(input.params), message, startedAt, finishedAt)
+    ).run(newId(), item.id, period, paramsJson, message, startedAt, finishedAt)
+  }
+
+  let parsed: unknown
+  try {
+    parsed = item.paramsSchema.parse(input.params)
+  } catch (err) {
+    recordFailed(err, '{}')
+    throw err
+  }
+
+  let result: StatResult
+  try {
+    result = await deps.compute({
+      itemId: item.id,
+      period,
+      params: parsed,
+      stores: input.stores,
+    })
+  } catch (err) {
+    recordFailed(err, safeParamsJson(input.params))
     throw err
   }
 

@@ -326,8 +326,44 @@ describe('workbench app', () => {
 
   })
 
-  it('wires statistics runs and exception dispositions over the legacy fixed tables', async () => {
-    const app = openApp({ ego: { listProfiles: async () => [] } })
+  it('wires statistics runs and exception dispositions against the server', async () => {
+    const computeStatistic = vi.fn(async (input: { stores: { id: string }[] }) => {
+      const storeId = input.stores[0].id
+      return {
+        metrics: [
+          { storeId, key: 'sales_cents', label: '销售额', valueCents: 10000 },
+          { storeId, key: 'expense_cents', label: '支出', valueCents: 1000 },
+          { storeId, key: 'net_cents', label: '净额', valueCents: 9000 },
+        ],
+        details: [
+          {
+            storeId,
+            storeName: '联调店',
+            orderCount: 1,
+            orderSalesCents: 10000,
+            refundCount: 0,
+            refundCents: 0,
+            expenseCents: 1000,
+            salesCents: 10000,
+            netCents: 9000,
+          },
+        ],
+        exceptions: [
+          {
+            type: 'invalid_amount',
+            storeId,
+            refKey: `${storeId}:A1`,
+            amountCents: null,
+            message: '金额无法解析',
+          },
+        ],
+      }
+    })
+    const app = openApp({
+      ego: { listProfiles: async () => [] },
+      serverClientFactory: () =>
+        fakeServerClient({ computeStatistic: computeStatistic as never }),
+    })
     const categories = app.categories.list()
     const storeCat = categories.find((c) => c.name === '店铺账号')!
     const alipayCat = categories.find((c) => c.name === '采购支付宝')!
@@ -363,36 +399,17 @@ describe('workbench app', () => {
     })
     expect(savedStat.storeCategoryId).toBe(storeCat.id)
 
-    const seedDb = openDatabase(join(dataDir, 'data.db'))
-    const t = '2026-12-18T00:00:00.000Z'
-    seedDb
-      .prepare(
-        `INSERT INTO raw_files
-           (id, path, sha256, source, period, owner_type, owner_id, batch_id, is_current, parse_status, imported_at)
-         VALUES ('rf-stat', 'C:/x.xlsx', 'sha', 'jst-orders', '2026-11', 'account', ?, 'b', 1, 'done', ?)`,
-      )
-      .run(storeAccount.id, t)
-    seedDb
-      .prepare(
-        `INSERT INTO jst_orders
-           (raw_file_id, account_id, period, store_name, order_no, biz_date, amount_cents, expense_cents, raw_json)
-         VALUES ('rf-stat', ?, '2026-11', '联调店', 'A1', '2026-11-01', 10000, 1000, '{}')`,
-      )
-      .run(storeAccount.id)
-    seedDb
-      .prepare(
-        `INSERT INTO jst_refunds
-           (raw_file_id, account_id, period, store_name, order_no, biz_date, amount_cents, raw_json)
-         VALUES ('rf-stat', ?, '2026-11', '联调店', 'X999', '2026-11-03', 500, '{}')`,
-      )
-      .run(storeAccount.id)
-    seedDb.close()
-
     await expect(app.statistics.run({ period: '2026-13' })).rejects.toThrow('无效的账期：2026-13')
     expect(app.statistics.latest('store-sales-expense', '2026-13')).toBeNull()
 
     const statRun = await app.statistics.run({ period: '2026-11' })
     expect(statRun.runIds).toEqual({ 'store-sales-expense': expect.any(String) })
+    expect(computeStatistic).toHaveBeenCalledWith({
+      itemId: 'store-sales-expense',
+      period: '2026-11',
+      params: savedStat.params,
+      stores: [{ id: storeAccount.id, name: '联调店' }],
+    })
     let latest = app.statistics.latest('store-sales-expense', '2026-11')!
     expect(latest).not.toBeNull()
     expect(latest.status).toBe('success')
@@ -405,10 +422,10 @@ describe('workbench app', () => {
     const exception = latest.exceptions[0]
     expect(exception).toMatchObject({
       itemId: 'store-sales-expense',
-      type: 'orphan_refund',
+      type: 'invalid_amount',
       storeId: storeAccount.id,
-      refKey: `${storeAccount.id}:X999`,
-      amountCents: 500,
+      refKey: `${storeAccount.id}:A1`,
+      amountCents: null,
       disposition: 'pending',
     })
 
@@ -442,7 +459,7 @@ describe('workbench app', () => {
     const rawDb = openDatabase(join(dataDir, 'data.db'))
     rawDb
       .prepare("UPDATE stat_bindings SET params_json = ? WHERE stat_item_id = 'store-sales-expense'")
-      .run('{"includeRefunds":"bad"}')
+      .run('{"storeColumn":123}')
     rawDb.close()
 
     await expect(app.statistics.run({ period: '2026-11' })).resolves.toEqual({ runIds: {} })
