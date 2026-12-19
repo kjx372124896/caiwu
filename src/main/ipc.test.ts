@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { IpcMain } from 'electron'
@@ -99,7 +99,25 @@ describe('registerIpc', () => {
         openProfile,
         removeProfile: async (root, dir) => { rmSync(join(root, dir), { recursive: true, force: true }) },
       },
+      tokenStore: { get: () => 'tok', set: () => {} },
+      serverClientFactory: () => ({
+        health: async () => ({ ok: true, version: '1' }),
+        login: async () => ({ token: 'tok', expiresAt: '', user: { id: 'u1', username: 'admin', displayName: '管理员' } }),
+        logout: async () => {},
+        me: async () => ({ id: 'u1', username: 'admin', displayName: '管理员' }),
+        ingestRawFile: async () => { throw new Error('unused') },
+        downloadRawFile: async (id: string, destDir: string) => {
+          if (id === 'missing') throw new Error('原始文件不存在：missing')
+          return join(destDir, 'cached.json')
+        },
+        datasets: async () => [],
+        queryDataset: async () => ({ columns: [], rows: [], total: 0 }),
+        listRawFiles: async () => [],
+        hasAccountData: async () => false,
+        computeStatistic: async () => ({ metrics: [], details: [], exceptions: [] }),
+      }) as unknown as Parameters<typeof createWorkbenchApp>[0]['serverClientFactory'] extends ((o: infer O) => infer R) | undefined ? R : never,
     })
+    writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ serverUrl: 'http://srv', profileRoot: defaultRoot }), 'utf8')
     handlers = new Map()
     openProfile.mockReset().mockResolvedValue(undefined)
     showItemInFolder = vi.fn<IpcExtras['showItemInFolder']>(() => {})
@@ -234,21 +252,10 @@ describe('registerIpc', () => {
     ]))
   })
 
-  it('reveals a raw file in its folder with the validated resolved path', async () => {
-    const rawPath = join(dataDir, 'raw', '2026-11', 'jst-orders', 'account-acc-1', '1-a.xlsx')
-    const rawDb = openDatabase(join(dataDir, 'data.db'))
-    rawDb
-      .prepare(
-        `INSERT INTO raw_files
-           (id, path, sha256, source, period, owner_type, owner_id, batch_id, is_current, parse_status, imported_at)
-         VALUES ('rf-1', ?, 'sha', 'jst-orders', '2026-11', 'account', 'acc-1', 'b1', 1, 'done', '2026-11-01T00:00:00.000Z')`,
-      )
-      .run(rawPath)
-    rawDb.close()
-
+  it('reveals a raw file in its folder with the downloaded cache path', async () => {
     await call(CHANNELS.data.revealRawFile, 'rf-1')
     expect(showItemInFolder).toHaveBeenCalledTimes(1)
-    expect(showItemInFolder).toHaveBeenCalledWith(resolve(rawPath))
+    expect(showItemInFolder).toHaveBeenCalledWith(join(dataDir, 'raw-cache', 'rf-1', 'cached.json'))
     await expect(call(CHANNELS.data.revealRawFile, 'missing')).rejects.toThrow(
       '原始文件不存在：missing',
     )

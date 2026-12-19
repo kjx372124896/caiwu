@@ -109,8 +109,8 @@ export function registerIpc(
   handle(CHANNELS.data.listRawFiles, (filter?: { period?: string; source?: string }) =>
     app.data.listRawFiles(filter)
   )
-  handle(CHANNELS.data.revealRawFile, (id: string) => {
-    const p = app.data.revealRawFile(id)
+  handle(CHANNELS.data.revealRawFile, async (id: string) => {
+    const p = await app.data.revealRawFile(id)
     extras.showItemInFolder(p)
   })
 

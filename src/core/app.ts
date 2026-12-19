@@ -32,14 +32,11 @@ import type {
   ScriptContext,
   ScriptResult,
 } from './collection/types'
-import {
-  getRawFilePath,
-  listCollectionDatasets,
-  listRawFiles,
-  queryDataset as runDatasetQuery,
-  type DatasetQueryInput,
-  type DatasetQueryResult,
-  type RawFileInfo,
+import type {
+  DatasetDef,
+  DatasetQueryInput,
+  DatasetQueryResult,
+  RawFileInfo,
 } from './data/datasets'
 import { migrate, openDatabase } from './db/database'
 import { createServerApiClient } from './server/client'
@@ -127,11 +124,11 @@ export interface WorkbenchApp {
     whenIdle(): Promise<void>
   }
   data: {
-    datasets(): ReturnType<typeof listCollectionDatasets>
-    queryDataset(input: { datasetId: string } & DatasetQueryInput): DatasetQueryResult
-    listRawFiles(filter?: { period?: string; source?: string }): RawFileInfo[]
-    /** Returns the validated absolute path of a raw file on disk (Electron-free). */
-    revealRawFile(id: string): string
+    datasets(): Promise<DatasetDef[]>
+    queryDataset(input: { datasetId: string } & DatasetQueryInput): Promise<DatasetQueryResult>
+    listRawFiles(filter?: { period?: string; source?: string }): Promise<RawFileInfo[]>
+    /** Downloads the raw file into the local cache and resolves its cached path. */
+    revealRawFile(id: string): Promise<string>
   }
   statistics: {
     items(): StatItemInfo[]
@@ -359,13 +356,6 @@ export function createWorkbenchApp(options: {
     return { runIds }
   }
 
-  const queryDataset: WorkbenchApp['data']['queryDataset'] = (input) => {
-    const { datasetId, ...query } = input
-    const def = listCollectionDatasets(db).find((candidate) => candidate.id === datasetId)
-    if (!def) throw new Error(`数据表不存在：${datasetId}`)
-    return runDatasetQuery(db, def, query)
-  }
-
   return {
     auth,
     settings: { getProfileRoot, setProfileRoot },
@@ -440,10 +430,11 @@ export function createWorkbenchApp(options: {
       whenIdle: () => collectionRunner.whenIdle(),
     },
     data: {
-      datasets: () => listCollectionDatasets(db),
-      queryDataset,
-      listRawFiles: (filter) => listRawFiles(db, filter),
-      revealRawFile: (id) => getRawFilePath(db, join(dataDir, 'raw'), id),
+      datasets: async () => getServerClient().datasets(),
+      queryDataset: async (input) => getServerClient().queryDataset(input),
+      listRawFiles: async (filter) => getServerClient().listRawFiles(filter),
+      revealRawFile: async (id) =>
+        getServerClient().downloadRawFile(id, join(dataDir, 'raw-cache', id)),
     },
     statistics: {
       items: () => statisticsRegistry.listInfo(),

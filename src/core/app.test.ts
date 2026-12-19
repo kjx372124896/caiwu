@@ -248,7 +248,6 @@ describe('workbench app', () => {
       ['阿里巴巴订单明细', '阿里巴巴订单明细'],
     ])
     expect(app.collection.latestRuns()).toEqual({ 'jst-orders': null, 'alibaba-orders': null })
-    expect(app.data.datasets()).toEqual([])
 
     const savedOrders = app.collection.saveBinding('jst-orders', {
       categoryId: jstCat.id,
@@ -277,41 +276,6 @@ describe('workbench app', () => {
     expect(app.collection.listBatches()).toHaveLength(1)
     expect(app.collection.listBatches(1)[0].id).toBe(first.batchId)
 
-    expect(app.data.datasets().map((d) => d.id)).toEqual(['jst-orders'])
-    expect(app.data.datasets()[0]).toMatchObject({
-      id: 'jst-orders',
-      title: '聚水潭订单明细',
-      itemId: 'jst-orders',
-      table: 'jst_orders_data',
-      columns: [
-        { key: '店铺', label: '店铺', kind: 'text' },
-        { key: '内部订单号', label: '内部订单号', kind: 'text' },
-        { key: '订单日期', label: '订单日期', kind: 'text' },
-        { key: '金额', label: '金额', kind: 'text' },
-        { key: '备注', label: '备注', kind: 'text' },
-      ],
-    })
-    const ordersResult = app.data.queryDataset({ datasetId: 'jst-orders', period: '2026-11' })
-    expect(ordersResult.total).toBe(1)
-    expect(ordersResult.rows[0]).toEqual({
-      店铺: '联调店',
-      内部订单号: 2450750,
-      订单日期: '2026-11-01 10:00:00',
-      金额: 12.5,
-      备注: null,
-    })
-    expect(() => app.data.queryDataset({ datasetId: 'nope' })).toThrow('数据表不存在：nope')
-    expect(app.data.queryDataset({ datasetId: 'jst-orders', keyword: '联调' }).total).toBe(1)
-    expect(app.data.queryDataset({ datasetId: 'jst-orders', keyword: '不存在' }).total).toBe(0)
-
-    const rawFiles = app.data.listRawFiles({ period: '2026-11' })
-    expect(rawFiles).toHaveLength(1)
-    expect(rawFiles[0].source).toBe('jst-orders')
-    expect(rawFiles[0].ownerId).toBe(jstAccount.id)
-    expect(rawFiles[0].ownerName).toBe(jstAccount.name)
-    expect(rawFiles[0].parseStatus).toBe('done')
-    expect(app.data.revealRawFile(rawFiles[0].id)).toBe(resolve(rawFiles[0].path))
-    expect(() => app.data.revealRawFile('missing')).toThrow('原始文件不存在：missing')
   })
 
   it('wires statistics runs and exception dispositions over the legacy fixed tables', async () => {

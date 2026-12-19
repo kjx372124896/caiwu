@@ -11,7 +11,7 @@ export interface CollectionTableMeta {
   updatedAt: string
 }
 
-const TABLE_NAME_RE = /^[a-z][a-z0-9_]*$/
+const TABLE_NAME_RE = /^(?:[a-z][a-z0-9_]*|[\u4e00-\u9fff][\u4e00-\u9fff0-9]*)$/
 const SYSTEM_PREFIX = '_wb_'
 const SYSTEM_COLUMNS = ['_wb_row_id', '_wb_raw_file_id', '_wb_account_id', '_wb_period']
 

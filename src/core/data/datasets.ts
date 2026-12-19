@@ -1,4 +1,5 @@
 import { resolve, sep } from 'node:path'
+import { listCollectionTables, quoteIdent } from '../collection/tables'
 import type { Db } from '../db/database'
 import type { RawFile } from '../imports/rawFiles'
 
@@ -18,6 +19,7 @@ export interface DatasetDef {
 
 export interface DatasetQueryInput {
   period?: string
+  keyword?: string
   filters?: Record<string, string>
   limit?: number
   offset?: number
@@ -29,53 +31,33 @@ export interface DatasetQueryResult {
   total: number
 }
 
-export interface DatasetRegistry {
-  register(def: DatasetDef): void
-  get(id: string): DatasetDef
-  list(): DatasetDef[]
-}
-
 export interface RawFileInfo extends RawFile {
   ownerName: string
 }
 
-const IDENT_RE = /^[a-z][a-z0-9_]*$/
-// Dataset ids are not interpolated into SQL and use kebab-case item ids like 'jst-orders'.
-const DATASET_ID_RE = /^[a-z][a-z0-9_-]*$/
+const TABLE_NAME_RE = /^(?:[a-z][a-z0-9_]*|[\u4e00-\u9fff][\u4e00-\u9fff0-9]*)$/
 const DEFAULT_LIMIT = 100
 const MAX_LIMIT = 500
 
-function validateDatasetDef(def: DatasetDef): void {
-  if (typeof def.id !== 'string' || !DATASET_ID_RE.test(def.id)) {
-    throw new Error(`数据集 id 不合法：${String(def.id)}`)
-  }
-  if (typeof def.table !== 'string' || !IDENT_RE.test(def.table)) {
+function assertValidDef(def: DatasetDef): void {
+  if (typeof def.table !== 'string' || !TABLE_NAME_RE.test(def.table)) {
     throw new Error(`数据表名不合法：${String(def.table)}`)
   }
   for (const column of def.columns) {
-    if (typeof column.key !== 'string' || !IDENT_RE.test(column.key)) {
+    if (typeof column.key !== 'string' || column.key === '' || column.key.includes('\0')) {
       throw new Error(`列名不合法：${String(column.key)}`)
     }
   }
 }
 
-export function createDatasetRegistry(): DatasetRegistry {
-  const defs = new Map<string, DatasetDef>()
-  return {
-    register(def) {
-      validateDatasetDef(def)
-      if (defs.has(def.id)) throw new Error(`数据集重复注册：${def.id}`)
-      defs.set(def.id, def)
-    },
-    get(id) {
-      const def = defs.get(id)
-      if (!def) throw new Error(`未注册的数据集：${id}`)
-      return def
-    },
-    list() {
-      return [...defs.values()]
-    },
-  }
+export function listCollectionDatasets(db: Db): DatasetDef[] {
+  return listCollectionTables(db).map((meta) => ({
+    id: meta.itemId,
+    title: meta.title,
+    itemId: meta.itemId,
+    table: meta.tableName,
+    columns: meta.columns.map((key) => ({ key, label: key, kind: 'text' as const })),
+  }))
 }
 
 function normalizeLimit(limit: number | undefined): number {
@@ -90,23 +72,31 @@ function normalizeOffset(offset: number | undefined): number {
 }
 
 export function queryDataset(db: Db, def: DatasetDef, input: DatasetQueryInput = {}): DatasetQueryResult {
-  // Table and column names are interpolated into SQL, so only ever accept validated identifiers.
-  validateDatasetDef(def)
-  const columnKeys = new Set(def.columns.map((c) => c.key))
+  // Table and column names are interpolated into SQL, so quote/validate every identifier.
+  assertValidDef(def)
+  if (def.columns.length === 0) return { columns: def.columns, rows: [], total: 0 }
 
+  const columnKeys = new Set(def.columns.map((c) => c.key))
   const where: string[] = ['rf.is_current = 1']
   const params: (string | number)[] = []
 
   if (input.period) {
-    where.push('t.period = ?')
+    where.push('t."_wb_period" = ?')
     params.push(input.period)
   }
 
   for (const [key, value] of Object.entries(input.filters ?? {})) {
     if (!columnKeys.has(key)) throw new Error(`未知过滤列：${key}`)
     if (typeof value !== 'string' || value === '') continue
-    where.push(`CAST(t."${key}" AS TEXT) LIKE ?`)
+    where.push(`CAST(t.${quoteIdent(key)} AS TEXT) LIKE ?`)
     params.push(`%${value}%`)
+  }
+
+  const keyword = typeof input.keyword === 'string' ? input.keyword : ''
+  if (keyword) {
+    const parts = def.columns.map((column) => `CAST(t.${quoteIdent(column.key)} AS TEXT) LIKE ?`)
+    where.push(`(${parts.join(' OR ')})`)
+    for (let i = 0; i < def.columns.length; i++) params.push(`%${keyword}%`)
   }
 
   const whereSql = where.join(' AND ')
@@ -114,21 +104,23 @@ export function queryDataset(db: Db, def: DatasetDef, input: DatasetQueryInput =
   const countRow = db
     .prepare(
       `SELECT COUNT(*) AS "total"
-       FROM "${def.table}" t JOIN raw_files rf ON rf.id = t.raw_file_id
+       FROM ${quoteIdent(def.table)} t JOIN raw_files rf ON rf.id = t."_wb_raw_file_id"
        WHERE ${whereSql}`,
     )
     .get(...params) as { total: number } | undefined
   const total = Number(countRow?.total ?? 0)
 
-  const selectColumns = def.columns.map((c) => `t."${c.key}" AS "${c.key}"`).join(', ')
+  const selectColumns = def.columns
+    .map((c) => `t.${quoteIdent(c.key)} AS ${quoteIdent(c.key)}`)
+    .join(', ')
   const limit = normalizeLimit(input.limit)
   const offset = normalizeOffset(input.offset)
   const rows = db
     .prepare(
       `SELECT ${selectColumns}
-       FROM "${def.table}" t JOIN raw_files rf ON rf.id = t.raw_file_id
+       FROM ${quoteIdent(def.table)} t JOIN raw_files rf ON rf.id = t."_wb_raw_file_id"
        WHERE ${whereSql}
-       ORDER BY t.id DESC
+       ORDER BY t."_wb_row_id" DESC
        LIMIT ? OFFSET ?`,
     )
     .all(...params, limit, offset) as Record<string, string | number | null>[]
