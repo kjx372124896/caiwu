@@ -1149,3 +1149,58 @@ describe('account service – remove', () => {
     await expect(h.svc.remove('missing')).rejects.toThrow(/账号不存在/)
   })
 })
+
+describe('account service – WPS built-in account guards', () => {
+  it('rejects creating accounts in the WPS category', async () => {
+    const h = setup()
+    const { seedBuiltInCategories } = await import('./categories')
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    await expect(h.svc.create({ categoryName: 'WPS', name: '另一个 WPS' })).rejects.toThrow(/只能新增在线表格/)
+  })
+
+  it('rejects deleting, renaming or changing the login URL of the built-in WPS account', async () => {
+    const h = setup()
+    const { seedBuiltInCategories } = await import('./categories')
+    const { ensureBuiltInWpsAccount } = await import('./wpsAccount')
+    const { WPS_ACCOUNT_ID } = await import('./wpsConstants')
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    ensureBuiltInWpsAccount(h.db, { now: () => new Date(T0) })
+    expect(() => h.svc.rename(WPS_ACCOUNT_ID, '改名')).toThrow(/内置 WPS 账号/)
+    expect(() => h.svc.setDefaultLoginUrl(WPS_ACCOUNT_ID, 'https://example.com')).toThrow(/内置 WPS 账号/)
+    await expect(h.svc.remove(WPS_ACCOUNT_ID)).rejects.toThrow(/内置 WPS 账号不能删除/)
+  })
+
+  it('refuses to remove a store account still bound to a WPS spreadsheet', async () => {
+    const h = setup()
+    const { seedBuiltInCategories } = await import('./categories')
+    const { ensureBuiltInWpsAccount } = await import('./wpsAccount')
+    const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    ensureBuiltInWpsAccount(h.db, { now: () => new Date(T0) })
+    const acc = await h.svc.create({ categoryId: store.id, name: 'Shop A' })
+    h.db.prepare(
+      `INSERT INTO wps_spreadsheets (id, account_id, store_account_id, url, sort_order, created_at, updated_at)
+       VALUES ('ws-1', 'builtin-wps-account', ?, 'https://www.kdocs.cn/l/a', 1, ?, ?)`,
+    ).run(acc.id, T0, T0)
+    await expect(h.svc.remove(acc.id)).rejects.toThrow(/WPS 在线表格绑定/)
+  })
+
+  it('creates the WPS profile directory and opens the WPS login URL on openEnv', async () => {
+    const h = setup()
+    const { seedBuiltInCategories } = await import('./categories')
+    const { ensureBuiltInWpsAccount } = await import('./wpsAccount')
+    const { WPS_ACCOUNT_ID, WPS_LOGIN_URL } = await import('./wpsConstants')
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    ensureBuiltInWpsAccount(h.db, { now: () => new Date(T0) })
+    const openProfile = vi.fn(async () => {})
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile, removeProfile: removeTestProfile },
+      now: () => new Date(T0),
+    })
+    await svc.openEnv(WPS_ACCOUNT_ID)
+    expect(existsSync(join(h.root, 'WPS'))).toBe(true)
+    expect(openProfile).toHaveBeenCalledWith(h.root, 'WPS', { startUrl: WPS_LOGIN_URL })
+  })
+})

@@ -5,6 +5,11 @@ import type { ProfileBrowser } from '../profiles/profileBrowser'
 import { type Db, transaction } from '../db/database'
 import { createProfileDir, MAX_PROFILE_DIR_NAME_LENGTH, profileDirName, removeProfileDir } from '../profiles/dirs'
 import { EgoCliError, type EgoCli } from '../profiles/egoCli'
+import {
+  WPS_ACCOUNT_ID,
+  WPS_CATEGORY_ID,
+  WPS_CATEGORY_NAME,
+} from './wpsConstants'
 
 export type LoginStatus = 'pending_login' | 'ready' | 'expired'
 
@@ -283,6 +288,13 @@ export function createAccountService(
       : db.prepare('SELECT id, name, profile_prefix FROM account_categories WHERE id = ?').get(input.categoryId!)
     ) as unknown as { id: string; name: string; profile_prefix: string } | undefined
     if (!existingCategory && categoryName === undefined) throw new Error(`分类不存在：${input.categoryId}`)
+    if (
+      existingCategory?.id === WPS_CATEGORY_ID ||
+      existingCategory?.name === WPS_CATEGORY_NAME ||
+      categoryName === WPS_CATEGORY_NAME
+    ) {
+      throw new Error('WPS 分类下不能新增账号，只能新增在线表格')
+    }
     const category = existingCategory ?? { id: randomUUID(), name: categoryName!, profile_prefix: 'acct' }
     const fieldValues = cleanFields(category.id, input.fields ?? {})
     const links = input.links ?? {}
@@ -393,10 +405,15 @@ export function createAccountService(
     }
   }
 
+  const assertNotBuiltinWpsAccount = (id: string, action: string): void => {
+    requireAccount(id)
+    if (id === WPS_ACCOUNT_ID) throw new Error(`内置 WPS 账号不能${action}`)
+  }
+
   const rename = (id: string, rawName: string): void => {
     const name = rawName.trim()
     if (!name) throw new Error('账号名称不能为空')
-    requireAccount(id)
+    assertNotBuiltinWpsAccount(id, '改名')
     db.prepare('UPDATE accounts SET name = ?, updated_at = ? WHERE id = ?').run(
       name,
       now().toISOString(),
@@ -418,7 +435,7 @@ export function createAccountService(
 
   const setDefaultLoginUrl = (id: string, rawUrl: string): void => {
     const defaultLoginUrl = cleanDefaultLoginUrl(rawUrl)
-    requireAccount(id)
+    assertNotBuiltinWpsAccount(id, '修改默认登录页')
     db.prepare('UPDATE accounts SET default_login_url = ?, updated_at = ? WHERE id = ?').run(
       defaultLoginUrl,
       now().toISOString(),
@@ -472,6 +489,12 @@ export function createAccountService(
 
   const openEnv = async (id: string): Promise<void> => {
     const account = requireAccount(id)
+    if (id === WPS_ACCOUNT_ID) {
+      const root = deps.profileRoot()
+      if (!existsSync(join(root, account.profile_dir_name))) {
+        createProfileDir(root, account.profile_dir_name)
+      }
+    }
     if (account.default_login_url) {
       await deps.profileBrowser.openProfile(deps.profileRoot(), account.profile_dir_name, {
         startUrl: account.default_login_url,
@@ -483,6 +506,12 @@ export function createAccountService(
 
   const remove = async (id: string): Promise<void> => {
     const account = requireAccount(id)
+    if (id === WPS_ACCOUNT_ID) throw new Error('内置 WPS 账号不能删除')
+
+    const wpsBinding = db
+      .prepare('SELECT id FROM wps_spreadsheets WHERE store_account_id = ? LIMIT 1')
+      .get(id) as { id: string } | undefined
+    if (wpsBinding) throw new Error('账号仍被 WPS 在线表格绑定，请先解除绑定')
 
     const bindings = db
       .prepare('SELECT item_id, account_ids_json FROM collection_bindings')
