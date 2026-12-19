@@ -10,6 +10,7 @@ import { createCollectionRegistry, type CollectionRegistry } from '../core/colle
 import type { CollectionItem } from '../core/collection/types'
 import { createAuthService, type AuthUser } from './auth/auth'
 import { getRawFileDownload, hasAccountData, importRawFileAndIngest } from './data/rawFiles'
+import { listServerDatasets, listServerRawFiles, queryServerDataset } from './data/datasets'
 import type { PgDb } from './db/pgDb'
 import { HttpError } from './httpError'
 
@@ -33,6 +34,13 @@ function tokenFrom(request: FastifyRequest): string | null {
   if (!header) return null
   const match = /^Bearer\s+(.+)$/i.exec(header.trim())
   return match ? match[1].trim() : null
+}
+
+function toServiceHttpError(err: unknown): unknown {
+  if (err instanceof HttpError) return err
+  const withStatus = err as { statusCode?: unknown }
+  if (typeof withStatus?.statusCode === 'number') return err
+  return new HttpError(400, 'BAD_REQUEST', err instanceof Error ? err.message : String(err))
 }
 
 export function createServer(opts: CreateServerOptions): FastifyInstance {
@@ -160,6 +168,32 @@ export function createServer(opts: CreateServerOptions): FastifyInstance {
       throw new HttpError(400, 'BAD_REQUEST', '缺少账号编号')
     }
     return { result: { hasData: await hasAccountData(opts.db, body.accountId) } }
+  })
+
+  app.post('/api/data/datasets', { preHandler: guard }, async () => {
+    return { result: await listServerDatasets(opts.db) }
+  })
+
+  app.post('/api/data/queryDataset', { preHandler: guard }, async (request) => {
+    const body = request.body as { datasetId?: unknown } | undefined
+    if (typeof body?.datasetId !== 'string' || !body.datasetId) {
+      throw new HttpError(400, 'BAD_REQUEST', '缺少数据表编号')
+    }
+    try {
+      return {
+        result: await queryServerDataset(
+          opts.db,
+          body as Parameters<typeof queryServerDataset>[1],
+        ),
+      }
+    } catch (err) {
+      throw toServiceHttpError(err)
+    }
+  })
+
+  app.post('/api/data/listRawFiles', { preHandler: guard }, async (request) => {
+    const body = (request.body ?? {}) as { period?: string; source?: string }
+    return { result: await listServerRawFiles(opts.db, body) }
   })
 
   app.get('/api/raw-files/:id/download', { preHandler: guard }, async (request, reply) => {
