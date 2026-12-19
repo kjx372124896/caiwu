@@ -6,7 +6,7 @@ import { createCollectionRegistry } from '../registry'
 import { parseResultMarker } from '../runtime'
 import type { ScriptContext } from '../types'
 import { alibabaOrdersItem } from './alibabaOrders'
-import { BUILTIN_COLLECTION_ITEMS, jstOrdersItem, storeAccountBalanceItem } from './index'
+import { BUILTIN_COLLECTION_ITEMS, jstOrdersItem, storeAccountBalanceItem, wpsPurchaseRegistrationItem } from './index'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
@@ -196,6 +196,7 @@ describe('alibabaOrdersItem metadata', () => {
       jstOrdersItem,
       alibabaOrdersItem,
       storeAccountBalanceItem,
+      wpsPurchaseRegistrationItem,
     ])
     const items = createCollectionRegistry()
     for (const item of BUILTIN_COLLECTION_ITEMS) items.register(item)
@@ -203,11 +204,13 @@ describe('alibabaOrdersItem metadata', () => {
       'jst-orders',
       'alibaba-orders',
       'store-account-balance',
+      'wps-purchase-registration',
     ])
     expect(items.listInfo().map((info) => info.tableName)).toEqual([
       '聚水潭订单明细',
       '阿里巴巴订单明细',
       '店铺账号余额',
+      '采购登记明细',
     ])
 
     const script = alibabaOrdersItem.buildScript(makeCtx())

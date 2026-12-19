@@ -14,7 +14,7 @@ import {
 import { buildStoreAccountBalanceScript } from './storeAccountBalanceScript'
 import { storeAccountBalanceItem } from './storeAccountBalance'
 import { createCollectionRegistry } from '../registry'
-import { BUILTIN_COLLECTION_ITEMS, alibabaOrdersItem, jstOrdersItem } from './index'
+import { BUILTIN_COLLECTION_ITEMS, alibabaOrdersItem, jstOrdersItem, wpsPurchaseRegistrationItem } from './index'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
@@ -738,6 +738,7 @@ describe('storeAccountBalanceItem metadata', () => {
       jstOrdersItem,
       alibabaOrdersItem,
       storeAccountBalanceItem,
+      wpsPurchaseRegistrationItem,
     ])
     const items = createCollectionRegistry()
     for (const item of BUILTIN_COLLECTION_ITEMS) items.register(item)
@@ -745,11 +746,13 @@ describe('storeAccountBalanceItem metadata', () => {
       'jst-orders',
       'alibaba-orders',
       'store-account-balance',
+      'wps-purchase-registration',
     ])
     expect(items.listInfo().map((info) => info.tableName)).toEqual([
       '聚水潭订单明细',
       '阿里巴巴订单明细',
       '店铺账号余额',
+      '采购登记明细',
     ])
   })
 })

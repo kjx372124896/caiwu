@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createCollectionRegistry } from '../registry'
 import { parseResultMarker } from '../runtime'
 import type { ScriptContext } from '../types'
-import { BUILTIN_COLLECTION_ITEMS, jstOrdersItem } from './index'
+import { BUILTIN_COLLECTION_ITEMS, jstOrdersItem, wpsPurchaseRegistrationItem } from './index'
 import {
   DEFAULT_JST_EXPORT_FIELDS,
   DEFAULT_JST_EXPORT_FIELDS_TEXT,
@@ -933,6 +933,7 @@ describe('built-in collection items', () => {
       'jst-orders',
       'alibaba-orders',
       'store-account-balance',
+      'wps-purchase-registration',
     ])
     const items = createCollectionRegistry()
     for (const item of BUILTIN_COLLECTION_ITEMS) items.register(item)
@@ -940,11 +941,13 @@ describe('built-in collection items', () => {
       'jst-orders',
       'alibaba-orders',
       'store-account-balance',
+      'wps-purchase-registration',
     ])
     expect(items.listInfo().map((info) => info.tableName)).toEqual([
       '聚水潭订单明细',
       '阿里巴巴订单明细',
       '店铺账号余额',
+      '采购登记明细',
     ])
     expect(() => items.get('jst-refunds')).toThrow('未注册的采集项：jst-refunds')
   })

@@ -10,10 +10,10 @@ describe('database', () => {
     migrate(db)
     migrate(db)
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name)
-    for (const t of ['account_categories', 'category_fields', 'category_relations', 'accounts', 'account_field_values', 'account_links', 'collection_bindings', 'collection_batches', 'collection_runs', 'collection_item_tables', 'jst_orders', 'jst_refunds', 'stat_bindings', 'statistics_runs', 'statistics_results', 'statistics_exceptions', 'raw_files', 'settings'])
+    for (const t of ['account_categories', 'category_fields', 'category_relations', 'accounts', 'account_field_values', 'account_links', 'collection_bindings', 'collection_batches', 'collection_runs', 'collection_item_tables', 'jst_orders', 'jst_refunds', 'stat_bindings', 'statistics_runs', 'statistics_results', 'statistics_exceptions', 'raw_files', 'settings', 'wps_spreadsheets'])
       expect(tables).toContain(t)
     const rows = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: number }[]
-    expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     const accountColumns = (db.prepare('PRAGMA table_info(accounts)').all() as { name: string }[]).map((r) => r.name)
     expect(accountColumns).toContain('default_login_url')
     const categoryColumns = (db.prepare('PRAGMA table_info(account_categories)').all() as { name: string }[]).map((r) => r.name)
