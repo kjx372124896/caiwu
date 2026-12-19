@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { ScriptContext } from '../types'
 import {
   buildWpsInspectSpreadsheetScript,
   buildWpsPurchaseRegistrationScript,
+  kdocsPageStep,
 } from './wpsPurchaseRegistrationScript'
 
 const CTX: ScriptContext = {
@@ -74,5 +75,75 @@ describe('WPS purchase registration scripts', () => {
     expect(script).toContain('"sheetName":"采购登记"')
     expect(script).toContain('"headerRow":3')
     expect(script).toContain('columns')
+  })
+})
+
+describe('generated script helpers', () => {
+  it('can execute embedded helpers and convert a non-empty row', () => {
+    const script = buildWpsPurchaseRegistrationScript(CTX)
+    const helpers = script.slice(0, script.indexOf('const CFG ='))
+    const build = new Function(helpers + '\nreturn buildWpsPurchaseRows;')() as typeof import('./wpsPurchasePure').buildWpsPurchaseRows
+    const result = build({
+      headerRow: ['日期', '子订单号', '采购单号', '采购金额', '退款金额'],
+      dataRows: [['2026-11-02', 'SO-1', 'PO-1', '10', '0']],
+      mapping: CTX.params.columns as any,
+      period: '2026-11',
+      storeName: '店铺一号',
+    })
+    expect(result).toEqual({
+      ok: true,
+      rows: [{ 店铺: '店铺一号', 日期: '2026-11-02', 子订单编号: 'SO-1', 采购单号: 'PO-1', 登记采购金额: '10', 登记退款金额: '0' }],
+      skippedInvalidDate: 0,
+      skippedOtherMonth: 0,
+    })
+  })
+})
+
+describe('kdocsPageStep adapter failures', () => {
+  const originalWindow = (globalThis as any).window
+  const originalDocument = (globalThis as any).document
+  const originalLocation = (globalThis as any).location
+
+  function setGlobals(win: any, doc: any = { title: '', querySelector: () => null }, loc: any = { href: 'https://www.kdocs.cn/l/abc' }): void {
+    ;(globalThis as any).window = win
+    ;(globalThis as any).document = doc
+    ;(globalThis as any).location = loc
+  }
+
+  afterEach(() => {
+    ;(globalThis as any).window = originalWindow
+    ;(globalThis as any).document = originalDocument
+    ;(globalThis as any).location = originalLocation
+  })
+
+  it('fails clearly when the configured sub-sheet is not found instead of using the active sheet', async () => {
+    const sheetA = { Name: '其他', UsedRange: { Row: 1, Column: 1, Value2: [['h']] } }
+    const sheetB = { Name: '采购登记', UsedRange: { Row: 1, Column: 1, Value2: [['日期']] } }
+    const Sheets = { Count: 2, Item: (i: number) => (i === 1 ? sheetA : sheetB) }
+    setGlobals({ Application: { ActiveWorkbook: { Sheets, ActiveSheet: sheetA } } })
+    const result = await kdocsPageStep({ step: 'read', sheetName: '采购登记' })
+    // Found sheet B, so this succeeds:
+    expect(result.ok).toBe(true)
+    const missing = await kdocsPageStep({ step: 'read', sheetName: '不存在' })
+    expect(missing).toEqual({ ok: false, error: '找不到子表：不存在' })
+  })
+
+  it('returns pending instead of terminal error while the page API is not ready', async () => {
+    setGlobals({})
+    expect(await kdocsPageStep({ step: 'read', sheetName: '采购登记' })).toEqual({ pending: true })
+    expect(await kdocsPageStep({ step: 'read', sheetName: '' })).toEqual({ pending: true })
+  })
+
+  it('shifts UsedRange values so header row indexes are absolute from row/column 1', async () => {
+    const sheet = {
+      Name: '采购登记',
+      UsedRange: { Row: 3, Column: 2, Value2: [['A', 'B'], ['C', 'D']] },
+    }
+    const Sheets = { Count: 1, Item: () => sheet }
+    setGlobals({ Application: { ActiveWorkbook: { Sheets } } })
+    expect(await kdocsPageStep({ step: 'read', sheetName: '采购登记' })).toEqual({
+      ok: true,
+      values: [[], [], ['', 'A', 'B'], ['', 'C', 'D']],
+    })
   })
 })

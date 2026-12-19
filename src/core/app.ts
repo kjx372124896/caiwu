@@ -45,7 +45,7 @@ import { createServerApiClient, ServerApiError } from './server/client'
 import { readLocalConfig, writeLocalConfig, type TokenStore } from './settings/localConfig'
 import type { AuthUser, IngestRawFileResult, ServerApiClient } from '../shared/serverApi'
 import { ensureBuiltInWpsAccount } from './accounts/wpsAccount'
-import { WPS_ACCOUNT_ID, WPS_CATEGORY_ID } from './accounts/wpsConstants'
+import { WPS_ACCOUNT_ID } from './accounts/wpsConstants'
 import {
   createWpsSpreadsheetService,
   type WpsSpreadsheetEntry,
@@ -534,9 +534,10 @@ export function createWorkbenchApp(options: {
               throw new Error('在线表格绑定不存在或已删除，请重新配置')
             }
           }
+          const wpsAccount = accounts.get(WPS_ACCOUNT_ID)
           return collectionRunner.saveBinding(itemId, {
             ...input,
-            categoryId: WPS_CATEGORY_ID,
+            categoryId: wpsAccount.categoryId,
             accountIds: [WPS_ACCOUNT_ID],
             params: params as unknown as Record<string, unknown>,
           })

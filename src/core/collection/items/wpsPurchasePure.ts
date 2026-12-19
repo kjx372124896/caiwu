@@ -28,26 +28,24 @@ export const WPS_PURCHASE_FIXED_COLUMNS: readonly string[] = [
 
 export type WpsPurchaseColumnMapping = Record<WpsPurchaseFieldKey, string>
 
-function pad2(value: number): string {
-  return value < 10 ? '0' + value : String(value)
-}
-
-function formatYmd(year: number, month: number, day: number): string | null {
-  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null
-  if (year < 1900 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return null
-  const date = new Date(Date.UTC(year, month - 1, day))
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return null
-  }
-  return String(year) + '-' + pad2(month) + '-' + pad2(day)
-}
-
 /** Parses supported date text / Excel serial values into YYYY-MM-DD, or null. */
 export function parseWpsDate(value: unknown): string | null {
+  function pad2(part: number): string {
+    return part < 10 ? '0' + part : String(part)
+  }
+  function formatYmd(year: number, month: number, day: number): string | null {
+    if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null
+    if (year < 1900 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31) return null
+    const date = new Date(Date.UTC(year, month - 1, day))
+    if (
+      date.getUTCFullYear() !== year ||
+      date.getUTCMonth() !== month - 1 ||
+      date.getUTCDate() !== day
+    ) {
+      return null
+    }
+    return String(year) + '-' + pad2(month) + '-' + pad2(day)
+  }
   if (value === null || value === undefined) return null
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || value < 1) return null

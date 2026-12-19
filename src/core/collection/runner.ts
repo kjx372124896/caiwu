@@ -717,7 +717,10 @@ export function createCollectionRunner(
     return runId
   }
 
-  const buildWpsTargets = (item: CollectionItem, binding: CollectionBinding): WpsTarget[] => {
+  const resolveWpsTargets = (
+    item: CollectionItem,
+    binding: CollectionBinding,
+  ): { targets: WpsTarget[]; failures: { spreadsheetId: string; message: string }[] } => {
     const parsed = item.paramsSchema.safeParse(binding.params)
     if (!parsed.success) throw new Error('请先配置 WPS 采购登记表格映射')
     const tables = (parsed.data as { tables?: unknown }).tables
@@ -732,7 +735,9 @@ export function createCollectionRunner(
     const storeStmt = db.prepare(
       'SELECT id, name, profile_dir_name, category_id FROM accounts WHERE id = ?',
     )
-    return tables.map((raw: unknown) => {
+    const targets: WpsTarget[] = []
+    const failures: { spreadsheetId: string; message: string }[] = []
+    for (const raw of tables) {
       const table = raw as {
         spreadsheetId: string
         sheetName: string
@@ -740,10 +745,22 @@ export function createCollectionRunner(
         columns: Record<string, string>
       }
       const spreadsheet = spreadsheetById.get(table.spreadsheetId)
-      if (!spreadsheet) throw new Error('在线表格绑定不存在或已删除，请重新配置')
+      if (!spreadsheet) {
+        failures.push({
+          spreadsheetId: table.spreadsheetId,
+          message: '在线表格绑定不存在或已删除：' + table.spreadsheetId,
+        })
+        continue
+      }
       const store = storeStmt.get(spreadsheet.storeAccountId) as AccountRow | undefined
-      if (!store) throw new Error(`店铺账号不存在：${spreadsheet.storeAccountId}`)
-      return {
+      if (!store) {
+        failures.push({
+          spreadsheetId: table.spreadsheetId,
+          message: '店铺账号不存在：' + spreadsheet.storeAccountId,
+        })
+        continue
+      }
+      targets.push({
         store,
         executor,
         params: {
@@ -754,8 +771,9 @@ export function createCollectionRunner(
           storeAccountId: store.id,
           storeName: store.name,
         },
-      }
-    })
+      })
+    }
+    return { targets, failures }
   }
 
   const run: CollectionRunner['run'] = async (input) => {
@@ -775,14 +793,17 @@ export function createCollectionRunner(
         const binding = readBinding(item)
         if (!binding.enabled) continue
         if (item.id === WPS_PURCHASE_ITEM_ID) {
-          let targets: WpsTarget[]
+          let resolved: ReturnType<typeof resolveWpsTargets>
           try {
-            targets = buildWpsTargets(item, binding)
+            resolved = resolveWpsTargets(item, binding)
           } catch (err) {
             insertImmediateFailedRun(batchId, item, errorMessage(err))
             continue
           }
-          for (const target of targets) {
+          for (const failure of resolved.failures) {
+            insertImmediateFailedRun(batchId, item, failure.message)
+          }
+          for (const target of resolved.targets) {
             const runId = insertQueuedRun(batchId, item, target.store, WPS_ACCOUNT_ID)
             queue.push({
               runId,
@@ -822,7 +843,9 @@ export function createCollectionRunner(
 
     const binding = readBinding(item)
     if (item.id === WPS_PURCHASE_ITEM_ID) {
-      const targets = buildWpsTargets(item, binding)
+      const resolved = resolveWpsTargets(item, binding)
+      if (resolved.failures.length > 0) throw new Error(resolved.failures[0].message)
+      const targets = resolved.targets
       const batchId = newId()
       const startedAt = now().toISOString()
       const queue: QueueEntry[] = []
@@ -907,7 +930,9 @@ export function createCollectionRunner(
     let params: Record<string, unknown>
     let executorAccountId: string | null = old.executor_account_id ?? null
     if (item.id === WPS_PURCHASE_ITEM_ID) {
-      const target = buildWpsTargets(item, binding).find((entry) => entry.store.id === old.account_id)
+      const target = resolveWpsTargets(item, binding).targets.find(
+        (entry) => entry.store.id === old.account_id,
+      )
       if (!target) throw new Error('在线表格绑定不存在或已删除，请重新配置')
       account = target.store
       profileAccount = target.executor

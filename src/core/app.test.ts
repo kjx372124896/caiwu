@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
-import { openDatabase } from './db/database'
+import { migrate, openDatabase } from './db/database'
 import type { EgoCli, EgoProfile } from './profiles/egoCli'
 import type { ServerApiClient } from '../shared/serverApi'
 
@@ -598,6 +598,53 @@ describe('workbench app', () => {
     await expect(
       app.collection.inspectWpsSpreadsheet({ spreadsheetId: 'missing' }),
     ).rejects.toThrow(/在线表格绑定不存在/)
+  })
+
+  it('saves WPS bindings when a pre-existing user WPS category was adopted', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'wb-app-wps-'))
+    try {
+      const dataDir = join(base, 'data')
+      mkdirSync(dataDir, { recursive: true })
+      const db = openDatabase(join(dataDir, 'data.db'))
+      migrate(db)
+      const now = '2026-01-01T00:00:00.000Z'
+      db.prepare(
+        `INSERT INTO account_categories (id, name, profile_prefix, sort_order, is_builtin, created_at, updated_at)
+         VALUES ('custom-wps-cat', 'WPS', 'wps', 1, 0, ?, ?)`,
+      ).run(now, now)
+      db.close()
+      const app = createWorkbenchApp({
+        dataDir, defaultProfileRoot: defaultRoot,
+        ego: { listProfiles: async () => [] },
+        tokenStore: { get: () => 'test-token', set: () => {} },
+        serverClientFactory: () => fakeServerClient(),
+        profileBrowser: { openProfile: async () => {}, removeProfile: async () => {} },
+      })
+      apps.push(app)
+      const wpsAccount = app.accounts.get('builtin-wps-account')
+      expect(wpsAccount.categoryId).toBe('custom-wps-cat')
+      const storeCat = app.categories.list().find((c) => c.name === '店铺账号')!
+      const store = await app.accounts.create({ categoryId: storeCat.id, name: '店铺一号' })
+      const rows = app.wpsSpreadsheets.replaceForAccount('builtin-wps-account', [
+        { storeAccountId: store.id, url: 'https://www.kdocs.cn/l/abc' },
+      ])
+      const saved = app.collection.saveBinding('wps-purchase-registration', {
+        categoryId: null,
+        accountIds: [],
+        params: {
+          tables: [{
+            spreadsheetId: rows[0].id, sheetName: '采购', headerRow: 1,
+            columns: { date: '日期', subOrderNo: '单号', purchaseNo: '采购', purchaseAmount: '金额', refundAmount: '退款' },
+          }],
+        },
+        enabled: true,
+      })
+      expect(saved.categoryId).toBe('custom-wps-cat')
+      expect(saved.accountIds).toEqual(['builtin-wps-account'])
+      app.close()
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
   })
 
 })

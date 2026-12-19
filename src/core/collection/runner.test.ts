@@ -650,4 +650,39 @@ describe('collection runner (local orchestration)', () => {
     await expect(r.retryRun(failed.id)).rejects.toThrow(/在线表格绑定不存在/)
   })
 
+  it('continues collecting valid WPS tables when another selected table binding is stale', async () => {
+    const h = createHarness()
+    h.addCategory(WPS_CATEGORY_ID, 'WPS')
+    h.addCategory('builtin-category-store', '店铺账号')
+    h.db.prepare(
+      `INSERT INTO accounts (id, category_id, name, profile_dir_name, default_login_url, login_status, note, created_at, updated_at)
+       VALUES (?, ?, 'WPS', 'WPS', 'https://www.kdocs.cn/', 'ready', '', ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, WPS_CATEGORY_ID, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+    h.addAccount('store-1', 'builtin-category-store', '店铺一号')
+    const ts = '2026-01-01T00:00:00.000Z'
+    h.db.prepare(
+      `INSERT INTO wps_spreadsheets (id, account_id, store_account_id, url, sort_order, created_at, updated_at)
+       VALUES ('ws-1', ?, 'store-1', 'https://www.kdocs.cn/l/a', 1, ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, ts, ts)
+    const columns = { date: '日期', subOrderNo: '订单', purchaseNo: '采购', purchaseAmount: '金额', refundAmount: '退款' }
+    const ingest = vi.fn().mockResolvedValue(makeIngestResult('rf-1', { rowCount: 1, columnCount: 6 }))
+    const r = h.runner((_item, ctx) => Promise.resolve(writeJsonReport(ctx)), ingest)
+    r.saveBinding('wps-purchase-registration', {
+      categoryId: WPS_CATEGORY_ID,
+      accountIds: [WPS_ACCOUNT_ID],
+      params: {
+        tables: [
+          { spreadsheetId: 'ws-missing', sheetName: '采购', headerRow: 1, columns },
+          { spreadsheetId: 'ws-1', sheetName: '采购', headerRow: 1, columns },
+        ],
+      },
+      enabled: true,
+    })
+    const { batchId } = await r.run({ period: '2026-11' })
+    await r.whenIdle()
+    const runs = r.getBatch(batchId).runs.filter((run) => run.itemId === 'wps-purchase-registration')
+    expect(runs.some((run) => run.status === 'failed' && /在线表格绑定不存在/.test(run.message))).toBe(true)
+    expect(runs.some((run) => run.status === 'success' && run.accountId === 'store-1' && run.executorAccountId === WPS_ACCOUNT_ID)).toBe(true)
+  })
+
 })

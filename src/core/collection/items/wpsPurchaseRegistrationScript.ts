@@ -25,7 +25,7 @@ function positiveNumber(value: unknown, fallback: number): number {
  * 需用真实 kdocs.cn 链接抓包确认后调整本函数，其余流程与纯函数保持不变。
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
+export async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
   const step = String((arg && arg.step) || '')
 
   function loginDetected(): boolean {
@@ -58,20 +58,6 @@ async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
     return ''
   }
 
-  function rowsFromDomTable(table: any): any[][] {
-    const out: any[][] = []
-    try {
-      const trs = Array.from(table.querySelectorAll('tr')) as any[]
-      for (const tr of trs) {
-        const cells = Array.from(tr.querySelectorAll('th,td')).map((cell: any) =>
-          String((cell.innerText !== undefined ? cell.innerText : cell.textContent) || '').trim(),
-        )
-        if (cells.length > 0) out.push(cells)
-      }
-    } catch (err) {}
-    return out
-  }
-
   function sheetsFromJsApi(workbook: any): any[] {
     const sheets: any[] = []
     try {
@@ -92,7 +78,7 @@ async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
   function readViaJsApi(sheetName: string): any {
     const root: any = typeof window !== 'undefined' ? (window as any) : {}
     const app = root.Application || (root.wps && root.wps.Application)
-    if (!app || !app.ActiveWorkbook) return null
+    if (!app || !app.ActiveWorkbook) return { pending: true }
     const workbook = app.ActiveWorkbook
     const sheets = sheetsFromJsApi(workbook)
     if (!sheetName) {
@@ -100,8 +86,8 @@ async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
       for (const sheet of sheets) {
         if (sheet && sheet.Name) names.push(String(sheet.Name))
       }
-      if (names.length > 0) return { sheets: names }
-      return null
+      if (names.length === 0) return { pending: true }
+      return { sheets: names }
     }
     let sheet = null
     for (const candidate of sheets) {
@@ -110,21 +96,25 @@ async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
         break
       }
     }
-    if (!sheet && workbook.ActiveSheet) sheet = workbook.ActiveSheet
     if (!sheet) return { error: '找不到子表：' + sheetName }
     const range = sheet.UsedRange
-    const value2 = range && range.Value2 !== undefined ? range.Value2 : null
-    const rows = Array.isArray(value2) ? value2.map((row: any) => (Array.isArray(row) ? row : [row])) : []
-    return { values: rows.map((row: any[]) => row.map(cellToText)) }
-  }
-
-  function readViaDom(): any {
-    const tables = Array.from(document.querySelectorAll('table'))
-    for (const table of tables) {
-      const rows = rowsFromDomTable(table)
-      if (rows.length > 0) return rows
+    if (!range || range.Value2 === undefined || range.Value2 === null) return { values: [] }
+    let rawRows: any[][]
+    if (Array.isArray(range.Value2)) {
+      rawRows = range.Value2.map((row: any) => (Array.isArray(row) ? row : [row]))
+    } else {
+      rawRows = [[range.Value2]]
     }
-    return []
+    const firstRow = Number(range.Row || 1)
+    const firstColumn = Number(range.Column || 1)
+    const values: any[][] = []
+    for (let i = 1; i < firstRow; i++) values.push([])
+    const columnPad: any[] = []
+    for (let i = 1; i < firstColumn; i++) columnPad.push('')
+    for (const row of rawRows) {
+      values.push(columnPad.concat(row.map(cellToText)))
+    }
+    return { values: values }
   }
 
   try {
@@ -134,23 +124,10 @@ async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
       const sheetName = String((arg && arg.sheetName) || '')
       const viaApi = readViaJsApi(sheetName)
       if (viaApi && viaApi.error) return { ok: false, error: viaApi.error }
+      if (viaApi && viaApi.pending) return { pending: true }
       if (viaApi && viaApi.sheets) return { ok: true, sheets: viaApi.sheets }
       if (viaApi && viaApi.values) return { ok: true, values: viaApi.values }
-      if (!sheetName) {
-        const names: string[] = []
-        try {
-          const tabs = Array.from(document.querySelectorAll('[class*="sheet-tab"], [data-sheet-name]'))
-          for (const tab of tabs) {
-            const name = String((tab as any).innerText || (tab as any).getAttribute('data-sheet-name') || '').trim()
-            if (name && names.indexOf(name) < 0) names.push(name)
-          }
-        } catch (err) {}
-        if (names.length > 0) return { ok: true, sheets: names }
-        return { ok: false, error: '未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格' }
-      }
-      const domRows = readViaDom()
-      if (domRows.length > 0) return { ok: true, values: domRows }
-      return { ok: false, error: '未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格' }
+      return { pending: true }
     }
     return { ok: false, error: '未知步骤：' + step }
   } catch (err) {
@@ -287,7 +264,10 @@ async function runFlow(page) {
     CFG.pageWaitLimitMs,
   );
   if (read && read.loginRequired) return loginRequired();
-  if (!read || !read.ok) return failed((read && read.error) || '读取金山文档表格失败');
+  if (!read || !read.ok) {
+    if (read && read.pending) return failed('未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格');
+    return failed((read && read.error) || '读取金山文档表格失败');
+  }
   const values = Array.isArray(read.values) ? read.values : [];
   const headerRow = values[CFG.headerRow - 1];
   if (!headerRow) return failed('第 ' + CFG.headerRow + ' 行表头不存在');
@@ -346,7 +326,10 @@ async function runFlow(page) {
       CFG.pageWaitLimitMs,
     );
     if (read && read.loginRequired) return loginRequired();
-    if (!read || !read.ok) return failed((read && read.error) || '读取金山文档子表列表失败');
+    if (!read || !read.ok) {
+      if (read && read.pending) return failed('未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格');
+      return failed((read && read.error) || '读取金山文档子表列表失败');
+    }
     return { status: 'ok', downloads: [], data: { sheets: Array.isArray(read.sheets) ? read.sheets : [] } };
   }
   const read = await pollStep(
@@ -356,7 +339,10 @@ async function runFlow(page) {
     CFG.pageWaitLimitMs,
   );
   if (read && read.loginRequired) return loginRequired();
-  if (!read || !read.ok) return failed((read && read.error) || '读取金山文档表头失败');
+  if (!read || !read.ok) {
+    if (read && read.pending) return failed('未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格');
+    return failed((read && read.error) || '读取金山文档表头失败');
+  }
   const values = Array.isArray(read.values) ? read.values : [];
   const headerRow = values[CFG.headerRow - 1] || [];
   const columns = [];
