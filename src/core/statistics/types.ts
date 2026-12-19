@@ -7,9 +7,16 @@ export interface StoreAccount {
   name: string
 }
 
+export interface StatQueryable {
+  queryRows<R extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    params?: unknown[],
+  ): Promise<R[]>
+}
+
 export interface StatContext {
   period: string
-  db: Db
+  db: StatQueryable | Db
   stores: StoreAccount[]
   log(msg: string): void
 }
