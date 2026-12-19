@@ -7,6 +7,9 @@ import type {
   CollectionRun,
 } from '../../../core/collection/runner'
 import type { CollectionItemInfo, ParamField } from '../../../core/collection/types'
+import type { WpsSpreadsheet } from '../../../core/accounts/wpsSpreadsheets'
+import { WPS_PURCHASE_ITEM_ID } from '../../../core/collection/items/wpsPurchaseRegistration'
+import WpsPurchaseConfig, { type WpsPurchaseDraftTable } from '../components/WpsPurchaseConfig'
 import Modal from '../components/Modal'
 import MonthPicker from '../components/MonthPicker'
 import { formatDateTime, lastMonth } from '../utils'
@@ -85,6 +88,9 @@ export default function CollectionPage(): JSX.Element {
   const [draftCategoryId, setDraftCategoryId] = useState('')
   const [draftAccountIds, setDraftAccountIds] = useState<string[]>([])
   const [draftParams, setDraftParams] = useState<Record<string, unknown>>({})
+  const [wpsSpreadsheets, setWpsSpreadsheets] = useState<WpsSpreadsheet[]>([])
+  const [wpsTables, setWpsTables] = useState<WpsPurchaseDraftTable[]>([])
+  const [wpsLoading, setWpsLoading] = useState(false)
   const [saving, setSaving] = useState(false)
 
   const [activeItemId, setActiveItemId] = useState<string | null>(null)
@@ -215,6 +221,38 @@ export default function CollectionPage(): JSX.Element {
       params[field.key] = stored !== undefined ? stored : field.default
     }
     setDraftParams(params)
+    if (item.id === WPS_PURCHASE_ITEM_ID) {
+      const rawTables = binding?.params?.tables
+      setWpsTables(
+        Array.isArray(rawTables)
+          ? (rawTables as WpsPurchaseDraftTable[]).map((table) => ({
+              spreadsheetId: String(table.spreadsheetId ?? ''),
+              sheetName: String(table.sheetName ?? ''),
+              headerRow: Number(table.headerRow) >= 1 ? Math.trunc(Number(table.headerRow)) : 1,
+              columns: {
+                date: String(table.columns?.date ?? ''),
+                subOrderNo: String(table.columns?.subOrderNo ?? ''),
+                purchaseNo: String(table.columns?.purchaseNo ?? ''),
+                purchaseAmount: String(table.columns?.purchaseAmount ?? ''),
+                refundAmount: String(table.columns?.refundAmount ?? ''),
+              },
+            }))
+          : [],
+      )
+      setWpsSpreadsheets([])
+      setWpsLoading(true)
+      void window.workbench.wpsSpreadsheets
+        .list()
+        .then((rows) => {
+          if (mountedRef.current) setWpsSpreadsheets(rows)
+        })
+        .catch((err: unknown) => {
+          if (mountedRef.current) setError(errorMessage(err))
+        })
+        .finally(() => {
+          if (mountedRef.current) setWpsLoading(false)
+        })
+    }
     setConfigItem(item)
   }
 
@@ -235,10 +273,11 @@ export default function CollectionPage(): JSX.Element {
         const value = draftParams[field.key]
         params[field.key] = value !== undefined ? value : field.default
       }
+      const isWps = configItem.id === WPS_PURCHASE_ITEM_ID
       const saved = await window.workbench.collection.saveBinding(configItem.id, {
-        categoryId: draftCategoryId || null,
-        accountIds: draftAccountIds,
-        params,
+        categoryId: isWps ? null : draftCategoryId || null,
+        accountIds: isWps ? [] : draftAccountIds,
+        params: isWps ? { tables: wpsTables } : params,
         enabled: true,
       })
       if (!mountedRef.current) return
@@ -256,6 +295,12 @@ export default function CollectionPage(): JSX.Element {
 
   const summarizeBinding = (item: CollectionItemInfo): string => {
     const binding = bindings.find((candidate) => candidate.itemId === item.id)
+    if (item.id === WPS_PURCHASE_ITEM_ID) {
+      const tables = binding?.params?.tables
+      return Array.isArray(tables) && tables.length > 0
+        ? `已配置 ${tables.length} 份表格`
+        : '未配置'
+    }
     if (!binding || !binding.categoryId) return '未配置账号'
     const category = categories.find((candidate) => candidate.id === binding.categoryId)
     if (!category) return '未配置账号'
@@ -407,7 +452,7 @@ export default function CollectionPage(): JSX.Element {
                       {loginRun && (
                         <button
                           type="button"
-                          onClick={() => void handleOpenEnv(loginRun.accountId)}
+                          onClick={() => void handleOpenEnv(loginRun.executorAccountId ?? loginRun.accountId)}
                         >
                           打开环境登录
                         </button>
@@ -443,51 +488,67 @@ export default function CollectionPage(): JSX.Element {
             aria-label={`配置 ${configItem.name}`}
             onSubmit={(event) => void handleSaveConfig(event)}
           >
-            <div className="form-row">
-              <label htmlFor="collection-config-category">分类</label>
-              <select
-                id="collection-config-category"
-                disabled={saving}
-                value={draftCategoryId}
-                onChange={(event) => {
-                  setDraftCategoryId(event.target.value)
-                  setDraftAccountIds([])
-                }}
-              >
-                <option value="">未绑定分类</option>
-                {categories.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <fieldset className="link-group">
-              <legend>账号</legend>
-              {configAccounts.map((account) => (
-                <label className="checkbox-label" key={account.id}>
-                  <input
-                    type="checkbox"
+            {configItem.id === WPS_PURCHASE_ITEM_ID ? (
+              wpsLoading ? (
+                <p className="empty-hint">加载在线表格…</p>
+              ) : (
+                <WpsPurchaseConfig
+                  spreadsheets={wpsSpreadsheets}
+                  storeNameById={Object.fromEntries(accounts.map((account) => [account.id, account.name]))}
+                  value={wpsTables}
+                  onChange={setWpsTables}
+                  disabled={saving}
+                />
+              )
+            ) : (
+              <>
+                <div className="form-row">
+                  <label htmlFor="collection-config-category">分类</label>
+                  <select
+                    id="collection-config-category"
                     disabled={saving}
-                    checked={draftAccountIds.includes(account.id)}
-                    onChange={(event) => toggleAccount(account.id, event.target.checked)}
-                  />
-                  {account.name}
-                </label>
-              ))}
-              {draftCategoryId && configAccounts.length === 0 && (
-                <span className="empty-hint">该分类暂无账号</span>
-              )}
-              {!draftCategoryId && <span className="empty-hint">请先选择分类</span>}
-            </fieldset>
+                    value={draftCategoryId}
+                    onChange={(event) => {
+                      setDraftCategoryId(event.target.value)
+                      setDraftAccountIds([])
+                    }}
+                  >
+                    <option value="">未绑定分类</option>
+                    {categories.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {draftCategoryId && draftAccountIds.length === 0 && (
-              <p className="form-hint">未勾选任何账号 = 该分类全部账号</p>
-            )}
+                <fieldset className="link-group">
+                  <legend>账号</legend>
+                  {configAccounts.map((account) => (
+                    <label className="checkbox-label" key={account.id}>
+                      <input
+                        type="checkbox"
+                        disabled={saving}
+                        checked={draftAccountIds.includes(account.id)}
+                        onChange={(event) => toggleAccount(account.id, event.target.checked)}
+                      />
+                      {account.name}
+                    </label>
+                  ))}
+                  {draftCategoryId && configAccounts.length === 0 && (
+                    <span className="empty-hint">该分类暂无账号</span>
+                  )}
+                  {!draftCategoryId && <span className="empty-hint">请先选择分类</span>}
+                </fieldset>
 
-            {configItem.paramFields.length > 0 && (
-              <div className="param-fields">{configItem.paramFields.map(renderParamField)}</div>
+                {draftCategoryId && draftAccountIds.length === 0 && (
+                  <p className="form-hint">未勾选任何账号 = 该分类全部账号</p>
+                )}
+
+                {configItem.paramFields.length > 0 && (
+                  <div className="param-fields">{configItem.paramFields.map(renderParamField)}</div>
+                )}
+              </>
             )}
 
             <div className="modal-actions">

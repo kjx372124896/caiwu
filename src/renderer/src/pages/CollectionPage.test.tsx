@@ -141,6 +141,9 @@ function stubWorkbench() {
       list: vi.fn().mockResolvedValue(ACCOUNTS),
       openEnv: vi.fn().mockResolvedValue(undefined),
     },
+    wpsSpreadsheets: {
+      list: vi.fn().mockResolvedValue([]),
+    },
     collection: {
       items: vi.fn().mockResolvedValue(ITEMS),
       bindings: vi.fn().mockResolvedValue([
@@ -165,6 +168,7 @@ function stubWorkbench() {
       } as Record<string, CollectionRun | null>),
       getBatch: vi.fn().mockResolvedValue(FINISHED_BATCH),
       retryRun: vi.fn().mockResolvedValue({ runId: 'r-retry' }),
+      inspectWpsSpreadsheet: vi.fn().mockResolvedValue({ sheets: [] }),
     },
   }
   window.workbench = api as unknown as WorkbenchApi
@@ -385,4 +389,162 @@ describe('CollectionPage', () => {
     render(<CollectionPage />)
     expect(await screen.findByRole('alert')).toHaveTextContent('加载采集项失败')
   })
+  it('configures WPS purchase mapping with live sheet/header reading and saves tables', async () => {
+    const api = stubWorkbench()
+    const storeAccount: Account = {
+      ...ACCOUNTS[0], id: 'store-1', categoryId: 'builtin-category-store', name: '店铺一号', profileDirName: '店铺账号店铺一号',
+    }
+    api.accounts.list.mockResolvedValue([storeAccount])
+    const wpsItem: CollectionItemInfo = {
+      id: 'wps-purchase-registration',
+      name: 'WPS-采购登记',
+      description: '采集 WPS 采购登记',
+      categoryHint: 'WPS',
+      paramFields: [],
+      tableName: '采购登记明细',
+      tableTitle: '采购登记明细',
+    }
+    api.collection.items.mockResolvedValue([...ITEMS, wpsItem])
+    api.wpsSpreadsheets.list.mockResolvedValue([
+      {
+        id: 'ws-1', accountId: 'builtin-wps-account', storeAccountId: 'store-1',
+        url: 'https://www.kdocs.cn/l/a', sortOrder: 1,
+        createdAt: '2026-12-19T00:00:00.000Z', updatedAt: '2026-12-19T00:00:00.000Z',
+      },
+    ])
+    api.collection.bindings.mockResolvedValue([
+      { itemId: 'jst-orders', categoryId: null, accountIds: [], params: {}, enabled: true },
+      { itemId: 'jst-refunds', categoryId: null, accountIds: [], params: {}, enabled: true },
+      { itemId: 'wps-purchase-registration', categoryId: null, accountIds: [], params: { tables: [] }, enabled: true },
+    ] as CollectionBinding[])
+    api.collection.inspectWpsSpreadsheet.mockImplementation(async (input: { spreadsheetId: string; sheetName?: string }) => {
+      if (!input.sheetName) return { sheets: ['采购登记', '其他'] }
+      return { columns: ['日期', '子订单号', '采购单号', '采购金额', '退款金额', '备注'] }
+    })
+    const user = userEvent.setup()
+    render(<CollectionPage />)
+    const row = (await screen.findByText('WPS-采购登记')).closest('tr')!
+    expect(within(row).getByText('未配置')).toBeInTheDocument()
+    await user.click(within(row).getByRole('button', { name: '配置' }))
+
+    const dialog = await screen.findByRole('dialog', { name: '配置 · WPS-采购登记' })
+    await waitFor(() => expect(api.wpsSpreadsheets.list).toHaveBeenCalled())
+    expect(within(dialog).queryByLabelText('分类')).not.toBeInTheDocument()
+    expect(api.collection.inspectWpsSpreadsheet).not.toHaveBeenCalled()
+
+    await user.click(within(dialog).getByRole('checkbox', { name: /店铺一号/ }))
+    await user.click(within(dialog).getByRole('button', { name: '读取子表' }))
+    await waitFor(() =>
+      expect(api.collection.inspectWpsSpreadsheet).toHaveBeenCalledWith({ spreadsheetId: 'ws-1' }),
+    )
+    await user.selectOptions(within(dialog).getByLabelText('子表'), '采购登记')
+    await user.click(within(dialog).getByRole('button', { name: '读取表头' }))
+    await waitFor(() =>
+      expect(api.collection.inspectWpsSpreadsheet).toHaveBeenCalledWith({
+        spreadsheetId: 'ws-1', sheetName: '采购登记', headerRow: 1,
+      }),
+    )
+    const fieldLabels: Record<string, string> = {
+      日期: '日期', 子订单编号: '子订单号', 采购单号: '采购单号',
+      登记采购金额: '采购金额', 登记退款金额: '退款金额',
+    }
+    for (const [label, option] of Object.entries(fieldLabels)) {
+      await user.selectOptions(within(dialog).getByLabelText(label), option)
+    }
+    await user.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.collection.saveBinding).toHaveBeenCalled())
+    expect(api.collection.saveBinding).toHaveBeenCalledWith('wps-purchase-registration', {
+      categoryId: null,
+      accountIds: [],
+      params: {
+        tables: [
+          {
+            spreadsheetId: 'ws-1',
+            sheetName: '采购登记',
+            headerRow: 1,
+            columns: {
+              date: '日期', subOrderNo: '子订单号', purchaseNo: '采购单号',
+              purchaseAmount: '采购金额', refundAmount: '退款金额',
+            },
+          },
+        ],
+      },
+      enabled: true,
+    })
+  })
+
+  it('shows saved WPS mapping without re-reading and summarizes configured tables', async () => {
+    const api = stubWorkbench()
+    const storeAccount: Account = {
+      ...ACCOUNTS[0], id: 'store-1', categoryId: 'builtin-category-store', name: '店铺一号', profileDirName: '店铺账号店铺一号',
+    }
+    api.accounts.list.mockResolvedValue([storeAccount])
+    const wpsItem: CollectionItemInfo = {
+      id: 'wps-purchase-registration', name: 'WPS-采购登记', description: '采集 WPS 采购登记',
+      categoryHint: 'WPS', paramFields: [], tableName: '采购登记明细', tableTitle: '采购登记明细',
+    }
+    api.collection.items.mockResolvedValue([...ITEMS, wpsItem])
+    api.wpsSpreadsheets.list.mockResolvedValue([
+      {
+        id: 'ws-1', accountId: 'builtin-wps-account', storeAccountId: 'store-1',
+        url: 'https://www.kdocs.cn/l/a', sortOrder: 1,
+        createdAt: '2026-12-19T00:00:00.000Z', updatedAt: '2026-12-19T00:00:00.000Z',
+      },
+    ])
+    api.collection.bindings.mockResolvedValue([
+      { itemId: 'jst-orders', categoryId: null, accountIds: [], params: {}, enabled: true },
+      { itemId: 'jst-refunds', categoryId: null, accountIds: [], params: {}, enabled: true },
+      {
+        itemId: 'wps-purchase-registration', categoryId: null, accountIds: [],
+        params: {
+          tables: [
+            {
+              spreadsheetId: 'ws-1', sheetName: '采购登记', headerRow: 2,
+              columns: {
+                date: '日期', subOrderNo: '子订单号', purchaseNo: '采购单号',
+                purchaseAmount: '采购金额', refundAmount: '退款金额',
+              },
+            },
+          ],
+        },
+        enabled: true,
+      },
+    ] as CollectionBinding[])
+    const user = userEvent.setup()
+    render(<CollectionPage />)
+    const row = (await screen.findByText('WPS-采购登记')).closest('tr')!
+    expect(within(row).getByText('已配置 1 份表格')).toBeInTheDocument()
+    await user.click(within(row).getByRole('button', { name: '配置' }))
+    const dialog = await screen.findByRole('dialog', { name: '配置 · WPS-采购登记' })
+    await waitFor(() => expect(api.wpsSpreadsheets.list).toHaveBeenCalled())
+    expect(within(dialog).getByLabelText('子表')).toHaveValue('采购登记')
+    expect(within(dialog).getByLabelText('表头行号')).toHaveValue(2)
+    expect(within(dialog).getByLabelText('子订单编号')).toHaveValue('子订单号')
+    expect(api.collection.inspectWpsSpreadsheet).not.toHaveBeenCalled()
+  })
+
+  it('opens the WPS executor environment for a login_required WPS run', async () => {
+    const api = stubWorkbench()
+    const wpsItem: CollectionItemInfo = {
+      id: 'wps-purchase-registration', name: 'WPS-采购登记', description: '采集 WPS 采购登记',
+      categoryHint: 'WPS', paramFields: [], tableName: '采购登记明细', tableTitle: '采购登记明细',
+    }
+    api.collection.items.mockResolvedValue([...ITEMS, wpsItem])
+    api.collection.latestRuns.mockResolvedValue({
+      'jst-orders': null,
+      'jst-refunds': null,
+      'wps-purchase-registration': makeRun({
+        id: 'r-wps-login', itemId: 'wps-purchase-registration', itemName: 'WPS-采购登记',
+        accountId: 'store-1', accountName: '店铺一号', executorAccountId: 'builtin-wps-account',
+        status: 'login_required', message: 'WPS 登录已失效，请在 WPS 环境中重新登录',
+        finishedAt: '2026-12-18T09:00:00.000Z',
+      }),
+    })
+    const user = userEvent.setup()
+    render(<CollectionPage />)
+    const row = (await screen.findByText('WPS-采购登记')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: '打开环境登录' }))
+    await waitFor(() => expect(api.accounts.openEnv).toHaveBeenCalledWith('builtin-wps-account'))
+  })
+
 })
