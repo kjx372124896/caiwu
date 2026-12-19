@@ -36,7 +36,7 @@
   `orderSalesCents = salesCents`。
 - **异常**：只产生 `unknown_store` 与 `invalid_amount`。排序规则：先按店铺在 `stores` 中的顺序，再按 `refKey` 字典序；
   未知店铺（`storeId: null`）的 `unknown_store` 排在所有店铺异常之后，彼此按店名排序。
-- 不再读取旧固定表 `聚水潭订单` / `聚水潭退款`，也不产生 `orphan_refund`；旧统计运行与异常数据保留在本机 SQLite。
+- 不再读取旧固定表 `jst_orders` / `jst_refunds`，也不产生 `orphan_refund`；旧统计运行与异常数据保留在本机 SQLite。
 
 ## 待确认事项与如何调整
 
