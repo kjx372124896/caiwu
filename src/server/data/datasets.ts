@@ -1,5 +1,6 @@
 import type { PgDb } from '../db/pgDb'
 import { quoteIdent } from '../db/pgDb'
+import { ValidationError } from '../httpError'
 import { listRawFiles } from './rawFiles'
 import type { RawFileRecord } from './rawFiles'
 import { getCollectionTableMeta, listCollectionTables } from './tables'
@@ -75,7 +76,7 @@ export async function queryServerDataset(
   input: { datasetId: string } & DatasetQueryInput,
 ): Promise<DatasetQueryResult> {
   const meta = await getCollectionTableMeta(db, input.datasetId)
-  if (!meta) throw new Error(`数据表不存在：${input.datasetId}`)
+  if (!meta) throw new ValidationError(`数据表不存在：${input.datasetId}`)
 
   const columns: DatasetColumn[] = meta.columns.map((column) => ({
     key: column.原始表头,
@@ -100,7 +101,7 @@ export async function queryServerDataset(
 
   for (const [key, value] of Object.entries(input.filters ?? {})) {
     const physical = physicalByHeader.get(key)
-    if (!physical) throw new Error(`未知过滤列：${key}`)
+    if (!physical) throw new ValidationError(`未知过滤列：${key}`)
     if (typeof value !== 'string' || value === '') continue
     where.push(`CAST(t.${quoteIdent(physical)} AS text) ILIKE ${addParam(`%${value}%`)}`)
   }

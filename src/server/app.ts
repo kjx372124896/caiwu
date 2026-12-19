@@ -42,7 +42,7 @@ function toServiceHttpError(err: unknown): unknown {
   if (err instanceof HttpError) return err
   const withStatus = err as { statusCode?: unknown }
   if (typeof withStatus?.statusCode === 'number') return err
-  return new HttpError(400, 'BAD_REQUEST', err instanceof Error ? err.message : String(err))
+  return err
 }
 
 export function createServer(opts: CreateServerOptions): FastifyInstance {
@@ -81,7 +81,15 @@ export function createServer(opts: CreateServerOptions): FastifyInstance {
                 ? 'INTERNAL'
                 : err.code ?? 'ERROR'
     void reply.status(status).send({
-      error: { code, message: status >= 500 ? '服务器内部错误' : (err.message ?? '请求失败') },
+      error: {
+        code,
+        message:
+          status >= 500
+            ? '服务器内部错误'
+            : status === 413
+              ? '文件超过 100 MB 上限'
+              : (err.message ?? '请求失败'),
+      },
     })
   })
 
@@ -142,23 +150,27 @@ export function createServer(opts: CreateServerOptions): FastifyInstance {
           throw new HttpError(400, 'BAD_REQUEST', '参数格式错误')
         }
       }
-      const result = await importRawFileAndIngest(
-        opts.db,
-        registry,
-        {
-          sourceFile: tempPath,
-          fileName,
-          source: itemId,
-          period,
-          ownerType: 'account',
-          ownerId: accountId,
-          ownerName: accountName,
-          uploadUserId: request.user?.id ?? null,
-          params,
-        },
-        { dataDir: opts.dataDir, now: opts.now, newId: opts.newId },
-      )
-      return { result }
+      try {
+        const result = await importRawFileAndIngest(
+          opts.db,
+          registry,
+          {
+            sourceFile: tempPath,
+            fileName,
+            source: itemId,
+            period,
+            ownerType: 'account',
+            ownerId: accountId,
+            ownerName: accountName,
+            uploadUserId: request.user?.id ?? null,
+            params,
+          },
+          { dataDir: opts.dataDir, now: opts.now, newId: opts.newId },
+        )
+        return { result }
+      } catch (err) {
+        throw toServiceHttpError(err)
+      }
     } finally {
       if (tempPath) rmSync(tempPath, { force: true })
     }

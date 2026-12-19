@@ -57,6 +57,21 @@ function parseDownloadFileName(header: string | null, fallback: string): string 
   return fallback
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function safeDownloadFileName(name: string, fallback: string): string {
+  const normalized = String(name ?? '').replace(/\\/g, '/')
+  const base = normalized.slice(normalized.lastIndexOf('/') + 1)
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/[<>:"|?*]/g, '_')
+    .trim()
+  if (!cleaned || /^\.+$/.test(cleaned)) return fallback
+  return cleaned
+}
+
 export function createServerApiClient(opts: ServerApiClientOptions): ServerApiClient {
   const baseUrl = opts.baseUrl.replace(/\/+$/, '')
   const token = opts.token ?? null
@@ -65,6 +80,15 @@ export function createServerApiClient(opts: ServerApiClientOptions): ServerApiCl
 
   function url(path: string): string {
     return baseUrl + path
+  }
+
+  async function fetchOrThrow(input: string, init?: RequestInit): Promise<Response> {
+    try {
+      return await fetchImpl(input, init)
+    } catch (err) {
+      if (err instanceof ServerApiError) throw err
+      throw new ServerApiError(0, 'NETWORK', `无法连接服务端：${errorMessage(err)}`)
+    }
   }
 
   function authHeaders(): Record<string, string> {
@@ -101,7 +125,7 @@ export function createServerApiClient(opts: ServerApiClientOptions): ServerApiCl
       headers['Content-Type'] = 'application/json'
       body = JSON.stringify(options.body)
     }
-    const res = await fetchImpl(url(path), {
+    const res = await fetchOrThrow(url(path), {
       method: options.method ?? (options.body !== undefined ? 'POST' : 'GET'),
       headers,
       body,
@@ -111,7 +135,7 @@ export function createServerApiClient(opts: ServerApiClientOptions): ServerApiCl
 
   return {
     async health() {
-      const res = await fetchImpl(url('/api/health'))
+      const res = await fetchOrThrow(url('/api/health'))
       if (!res.ok) throw new ServerApiError(res.status, 'ERROR', `请求失败（${res.status}）`)
       return (await res.json()) as { ok: boolean; version: string }
     },
@@ -134,7 +158,7 @@ export function createServerApiClient(opts: ServerApiClientOptions): ServerApiCl
       form.append('accountName', input.accountName)
       form.append('params', JSON.stringify(input.params))
       form.append('fileName', input.fileName)
-      const res = await fetchImpl(url('/api/raw-files'), {
+      const res = await fetchOrThrow(url('/api/raw-files'), {
         method: 'POST',
         headers: authHeaders(),
         body: form,
@@ -142,7 +166,7 @@ export function createServerApiClient(opts: ServerApiClientOptions): ServerApiCl
       return parseEnvelope<IngestRawFileResult>(res)
     },
     async downloadRawFile(id: string, destDir: string): Promise<string> {
-      const res = await fetchImpl(url(`/api/raw-files/${encodeURIComponent(id)}/download`), {
+      const res = await fetchOrThrow(url(`/api/raw-files/${encodeURIComponent(id)}/download`), {
         headers: authHeaders(),
       })
       if (res.status === 401) onUnauthorized?.()
@@ -159,8 +183,8 @@ export function createServerApiClient(opts: ServerApiClientOptions): ServerApiCl
         throw new ServerApiError(res.status, code, message)
       }
       if (!res.body) throw new ServerApiError(500, 'EMPTY_BODY', '下载内容为空')
-      const fileName = parseDownloadFileName(
-        res.headers.get('content-disposition'),
+      const fileName = safeDownloadFileName(
+        parseDownloadFileName(res.headers.get('content-disposition'), `${id}.bin`),
         `${id}.bin`,
       )
       mkdirSync(destDir, { recursive: true })

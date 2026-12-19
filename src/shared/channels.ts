@@ -1,10 +1,14 @@
 import type { WorkbenchApi } from './api'
 
+type IpcApi = Omit<WorkbenchApi, 'events'>
+
 type ChannelTree = {
-  [Domain in keyof WorkbenchApi]: {
-    [Method in keyof WorkbenchApi[Domain]]: `wb:${string}:${string}`
+  [Domain in keyof IpcApi]: {
+    [Method in keyof IpcApi[Domain]]: `wb:${string}:${string}`
   }
 }
+
+export const AUTH_UNAUTHORIZED_EVENT = 'wb:auth:unauthorized'
 
 // Single source of truth for IPC channel names, shared by main/ipc.ts and preload/index.ts.
 // The mapped type makes the compiler reject any missing/renamed domain or method.

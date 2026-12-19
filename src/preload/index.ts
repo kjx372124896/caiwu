@@ -1,11 +1,20 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { WorkbenchApi } from '../shared/api'
-import { CHANNELS } from '../shared/channels'
+import { AUTH_UNAUTHORIZED_EVENT, CHANNELS } from '../shared/channels'
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
   ipcRenderer.invoke(channel, ...args) as Promise<T>
 
 const api: WorkbenchApi = {
+  events: {
+    onUnauthorized: (listener) => {
+      const handler = (): void => listener()
+      ipcRenderer.on(AUTH_UNAUTHORIZED_EVENT, handler)
+      return () => {
+        ipcRenderer.removeListener(AUTH_UNAUTHORIZED_EVENT, handler)
+      }
+    }
+  },
   auth: {
     status: () => invoke(CHANNELS.auth.status),
     login: (input) => invoke(CHANNELS.auth.login, input),

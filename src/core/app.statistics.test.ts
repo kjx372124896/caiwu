@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IngestRawFileInput, ServerApiClient } from '../shared/serverApi'
+import { createServerApiClient } from './server/client'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import type { StatResult } from './statistics/types'
 import type { TokenStore } from './settings/localConfig'
@@ -90,7 +91,15 @@ describe('workbench statistics with server compute', () => {
   let defaultRoot: string
   let apps: WorkbenchApp[]
 
-  function openApp(opts: { client?: ServerApiClient; token?: string | null } = {}): WorkbenchApp {
+  function openApp(opts: {
+    client?: ServerApiClient
+    token?: string | null
+    clientFactory?: (opts: {
+      baseUrl: string
+      token: string | null
+      onUnauthorized: () => void
+    }) => ServerApiClient
+  } = {}): WorkbenchApp {
     mkdirSync(dataDir, { recursive: true })
     writeFileSync(
       join(dataDir, 'config.json'),
@@ -112,7 +121,7 @@ describe('workbench statistics with server compute', () => {
         },
       },
       tokenStore,
-      serverClientFactory: () => opts.client ?? fakeClient(),
+      serverClientFactory: opts.clientFactory ?? (() => opts.client ?? fakeClient()),
     })
     apps.push(app)
     return app
@@ -272,6 +281,38 @@ describe('workbench statistics with server compute', () => {
       .get() as { status: string; error: string }
     expect(failed.status).toBe('failed')
     expect(failed.error).toContain('未登录')
+    db.close()
+  })
+
+  it('records a Chinese network error when the server is unreachable', async () => {
+    const app = openApp({
+      clientFactory: (opts) =>
+        createServerApiClient({
+          ...opts,
+          fetchImpl: (async () => {
+            throw new TypeError('fetch failed')
+          }) as unknown as typeof fetch,
+        }),
+    })
+    const storeCat = app.categories.list().find((c) => c.name === '店铺账号')!
+    await app.accounts.create({ categoryId: storeCat.id, name: '联调店' })
+    app.statistics.saveBinding('store-sales-expense', {
+      storeCategoryId: storeCat.id,
+      enabled: true,
+      params: defaultParams,
+    })
+
+    await expect(app.statistics.run({ period: '2026-11' })).resolves.toEqual({ runIds: {} })
+    const { openDatabase } = await import('./db/database')
+    const db = openDatabase(join(dataDir, 'data.db'))
+    const failed = db
+      .prepare(
+        `SELECT status, error FROM statistics_runs
+          WHERE item_id = 'store-sales-expense' AND period = '2026-11'`,
+      )
+      .get() as { status: string; error: string }
+    expect(failed.status).toBe('failed')
+    expect(failed.error).toContain('无法连接服务端')
     db.close()
   })
 

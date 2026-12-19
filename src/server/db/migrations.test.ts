@@ -23,10 +23,10 @@ describe('server migrations', () => {
     expect(cols.map((c) => c.column_name)).toEqual(
       expect.arrayContaining(['编号', '用户名', '显示名称', '密码哈希', '是否停用', '创建时间', '更新时间']),
     )
-    const versions = await ctx.db.queryRows<{ 版本: number }>(`SELECT "版本" FROM "数据库迁移记录"`)
-    expect(versions.map((r) => Number(r.版本))).toEqual([1])
+    const versions = await ctx.db.queryRows<{ 版本: number }>(`SELECT "版本" FROM "数据库迁移记录" ORDER BY "版本"`)
+    expect(versions.map((r) => Number(r.版本))).toEqual([1, 2])
     await runMigrations(ctx.db)
     const again = await ctx.db.queryRows<{ 版本: number }>(`SELECT "版本" FROM "数据库迁移记录"`)
-    expect(again).toHaveLength(1)
+    expect(again).toHaveLength(2)
   })
 })

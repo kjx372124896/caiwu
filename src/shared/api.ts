@@ -28,6 +28,9 @@ import type { StatItemInfo } from '../core/statistics/types'
 import type { AuthUser } from './serverApi'
 
 export interface WorkbenchApi {
+  events: {
+    onUnauthorized(listener: () => void): () => void
+  }
   auth: {
     status(): Promise<{ serverUrl: string; loggedIn: boolean; user: AuthUser | null }>
     login(input: { serverUrl?: string; username: string; password: string }): Promise<AuthUser>

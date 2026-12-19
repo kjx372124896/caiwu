@@ -114,111 +114,135 @@ function collectHeaders(
   return headers
 }
 
+function indexName(tableName: string, suffix: string): string {
+  const maxPrefixBytes = 63 - Buffer.byteLength(suffix, 'utf8')
+  let prefix = ''
+  for (const ch of tableName) {
+    if (Buffer.byteLength(prefix + ch, 'utf8') > maxPrefixBytes) break
+    prefix += ch
+  }
+  return prefix + suffix
+}
+
 export async function writeCollectionRows(
   db: PgDb,
   input: WriteCollectionRowsInput,
 ): Promise<ServerCollectionTableMeta> {
   assertValidDynamicTableName(input.tableName)
+  return db.withTransaction((tx) => writeCollectionRowsInTransaction(tx, input))
+}
+
+export async function writeCollectionRowsInTransaction(
+  tx: PgDb,
+  input: WriteCollectionRowsInput,
+): Promise<ServerCollectionTableMeta> {
+  assertValidDynamicTableName(input.tableName)
   const table = quoteIdent(input.tableName)
 
-  return db.withTransaction(async (tx) => {
-    const existing = await getCollectionTableMeta(tx, input.itemId)
-    if (existing && existing.tableName !== input.tableName) {
-      throw new Error(
-        `采集项 ${input.itemId} 的数据表配置不一致：已有 ${existing.tableName}，本次 ${input.tableName}`,
-      )
-    }
+  const existing = await getCollectionTableMeta(tx, input.itemId)
+  if (existing && existing.tableName !== input.tableName) {
+    throw new Error(
+      `采集项 ${input.itemId} 的数据表配置不一致：已有 ${existing.tableName}，本次 ${input.tableName}`,
+    )
+  }
 
+  await tx.query(
+    `CREATE TABLE IF NOT EXISTS ${table} (
+       "行序号" bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+       "原始文件编号" text NOT NULL,
+       "账号编号" text NOT NULL,
+       "账期" text NOT NULL
+     )`,
+  )
+  await tx.query(
+    `CREATE INDEX IF NOT EXISTS ${quoteIdent(indexName(input.tableName, '_原始文件编号_idx'))}
+       ON ${table} ("原始文件编号")`,
+  )
+  await tx.query(
+    `CREATE INDEX IF NOT EXISTS ${quoteIdent(indexName(input.tableName, '_账期_idx'))}
+       ON ${table} ("账期")`,
+  )
+
+  const actualRows = await tx.queryRows<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = $1`,
+    [input.tableName],
+  )
+  const actualColumns = new Set(actualRows.map((row) => row.column_name))
+
+  const headers = collectHeaders(input.rows, existing?.columns ?? [])
+  const plan = planDynamicColumns(headers, existing?.columns ?? [], input.rows, input.tableName)
+
+  for (const column of plan.columns) {
+    if (!actualColumns.has(column.物理列名)) {
+      await tx.query(`ALTER TABLE ${table} ADD COLUMN ${quoteIdent(column.物理列名)} text`)
+      actualColumns.add(column.物理列名)
+    }
+  }
+
+  await tx.query(
+    `INSERT INTO "采集数据表" ("采集项编号","表名","标题","更新时间")
+     VALUES ($1,$2,$3,$4)
+     ON CONFLICT ("采集项编号") DO UPDATE SET
+       "表名" = EXCLUDED."表名",
+       "标题" = EXCLUDED."标题",
+       "更新时间" = EXCLUDED."更新时间"`,
+    [input.itemId, input.tableName, input.title, input.now],
+  )
+  await tx.query(`DELETE FROM "采集数据表列" WHERE "采集项编号" = $1`, [input.itemId])
+  for (let index = 0; index < plan.columns.length; index++) {
+    const column = plan.columns[index]
     await tx.query(
-      `CREATE TABLE IF NOT EXISTS ${table} (
-         "行序号" bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-         "原始文件编号" text NOT NULL,
-         "账号编号" text NOT NULL,
-         "账期" text NOT NULL
-       )`,
+      `INSERT INTO "采集数据表列" ("采集项编号","列序号","原始表头","物理列名","类型提示")
+       VALUES ($1,$2,$3,$4,$5)`,
+      [input.itemId, index + 1, column.原始表头, column.物理列名, column.类型提示],
     )
+  }
 
-    const actualRows = await tx.queryRows<{ column_name: string }>(
-      `SELECT column_name FROM information_schema.columns
-        WHERE table_schema = current_schema() AND table_name = $1`,
-      [input.tableName],
-    )
-    const actualColumns = new Set(actualRows.map((row) => row.column_name))
+  await tx.query(`DELETE FROM ${table} WHERE "原始文件编号" = $1`, [input.rawFileId])
 
-    const headers = collectHeaders(input.rows, existing?.columns ?? [])
-    const plan = planDynamicColumns(headers, existing?.columns ?? [], input.rows, input.tableName)
-
-    for (const column of plan.columns) {
-      if (!actualColumns.has(column.物理列名)) {
-        await tx.query(`ALTER TABLE ${table} ADD COLUMN ${quoteIdent(column.物理列名)} text`)
-        actualColumns.add(column.物理列名)
+  const columnNames = [
+    '原始文件编号',
+    '账号编号',
+    '账期',
+    ...plan.columns.map((column) => column.物理列名),
+  ]
+  const columnSql = columnNames.map(quoteIdent).join(', ')
+  const sourceHeaderByPhysical = new Map(
+    plan.columns.map((column) => [column.物理列名, column.原始表头]),
+  )
+  for (let start = 0; start < input.rows.length; start += INSERT_CHUNK_SIZE) {
+    const chunk = input.rows.slice(start, start + INSERT_CHUNK_SIZE)
+    const values: unknown[] = []
+    const tuples: string[] = []
+    for (const row of chunk) {
+      const placeholders: string[] = []
+      for (const column of columnNames) {
+        const sourceHeader = sourceHeaderByPhysical.get(column)
+        values.push(
+          column === '原始文件编号'
+            ? input.rawFileId
+            : column === '账号编号'
+              ? input.accountId
+              : column === '账期'
+                ? input.period
+                : toDbText(sourceHeader === undefined ? null : row[sourceHeader]),
+        )
+        placeholders.push(`$${values.length}`)
       }
+      tuples.push(`(${placeholders.join(', ')})`)
     }
-
     await tx.query(
-      `INSERT INTO "采集数据表" ("采集项编号","表名","标题","更新时间")
-       VALUES ($1,$2,$3,$4)
-       ON CONFLICT ("采集项编号") DO UPDATE SET
-         "表名" = EXCLUDED."表名",
-         "标题" = EXCLUDED."标题",
-         "更新时间" = EXCLUDED."更新时间"`,
-      [input.itemId, input.tableName, input.title, input.now],
+      `INSERT INTO ${table} (${columnSql}) VALUES ${tuples.join(', ')}`,
+      values,
     )
-    await tx.query(`DELETE FROM "采集数据表列" WHERE "采集项编号" = $1`, [input.itemId])
-    for (let index = 0; index < plan.columns.length; index++) {
-      const column = plan.columns[index]
-      await tx.query(
-        `INSERT INTO "采集数据表列" ("采集项编号","列序号","原始表头","物理列名","类型提示")
-         VALUES ($1,$2,$3,$4,$5)`,
-        [input.itemId, index + 1, column.原始表头, column.物理列名, column.类型提示],
-      )
-    }
+  }
 
-    await tx.query(`DELETE FROM ${table} WHERE "原始文件编号" = $1`, [input.rawFileId])
-
-    const columnNames = [
-      '原始文件编号',
-      '账号编号',
-      '账期',
-      ...plan.columns.map((column) => column.物理列名),
-    ]
-    const columnSql = columnNames.map(quoteIdent).join(', ')
-    const sourceHeaderByPhysical = new Map(
-      plan.columns.map((column) => [column.物理列名, column.原始表头]),
-    )
-    for (let start = 0; start < input.rows.length; start += INSERT_CHUNK_SIZE) {
-      const chunk = input.rows.slice(start, start + INSERT_CHUNK_SIZE)
-      const values: unknown[] = []
-      const tuples: string[] = []
-      for (const row of chunk) {
-        const placeholders: string[] = []
-        for (const column of columnNames) {
-          const sourceHeader = sourceHeaderByPhysical.get(column)
-          values.push(
-            column === '原始文件编号'
-              ? input.rawFileId
-              : column === '账号编号'
-                ? input.accountId
-                : column === '账期'
-                  ? input.period
-                  : toDbText(sourceHeader === undefined ? null : row[sourceHeader]),
-          )
-          placeholders.push(`$${values.length}`)
-        }
-        tuples.push(`(${placeholders.join(', ')})`)
-      }
-      await tx.query(
-        `INSERT INTO ${table} (${columnSql}) VALUES ${tuples.join(', ')}`,
-        values,
-      )
-    }
-
-    return {
-      itemId: input.itemId,
-      tableName: input.tableName,
-      title: input.title,
-      columns: plan.columns,
-      updatedAt: input.now,
-    }
-  })
+  return {
+    itemId: input.itemId,
+    tableName: input.tableName,
+    title: input.title,
+    columns: plan.columns,
+    updatedAt: input.now,
+  }
 }

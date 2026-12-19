@@ -63,6 +63,23 @@ CREATE TABLE "采集数据表列" (
 );
 `,
   },
+  {
+    version: 2,
+    name: '动态表索引',
+    sql: `
+DO $$
+BEGIN
+  IF to_regclass('"聚水潭订单明细"') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS "聚水潭订单明细_原始文件编号_idx" ON "聚水潭订单明细" ("原始文件编号");
+    CREATE INDEX IF NOT EXISTS "聚水潭订单明细_账期_idx" ON "聚水潭订单明细" ("账期");
+  END IF;
+  IF to_regclass('"阿里巴巴订单明细"') IS NOT NULL THEN
+    CREATE INDEX IF NOT EXISTS "阿里巴巴订单明细_原始文件编号_idx" ON "阿里巴巴订单明细" ("原始文件编号");
+    CREATE INDEX IF NOT EXISTS "阿里巴巴订单明细_账期_idx" ON "阿里巴巴订单明细" ("账期");
+  END IF;
+END $$;
+`,
+  },
 ]
 
 export async function runMigrations(db: PgDb): Promise<void> {

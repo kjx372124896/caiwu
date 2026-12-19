@@ -47,6 +47,16 @@ export function App(): JSX.Element {
   }, [])
 
   useEffect(() => {
+    const unsubscribe = window.workbench.events.onUnauthorized(() => {
+      setAuthState((prev) => ({
+        status: 'loggedOut',
+        serverUrl: prev.status === 'loading' ? '' : prev.serverUrl,
+      }))
+    })
+    return unsubscribe
+  }, [])
+
+  useEffect(() => {
     let cancelled = false
     window.workbench.settings
       .getProfileRoot()

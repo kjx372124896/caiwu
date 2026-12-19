@@ -137,6 +137,44 @@ describe('ServerApiClient', () => {
     expect(form.get('file')).toBeInstanceOf(Blob)
   })
 
+  it('wraps fetch network failures in a Chinese ServerApiError', async () => {
+    const client = createServerApiClient({
+      baseUrl: 'http://srv',
+      token: 't',
+      fetchImpl: (async () => {
+        throw new TypeError('fetch failed')
+      }) as unknown as typeof fetch,
+    })
+    await expect(client.datasets()).rejects.toMatchObject({
+      name: 'ServerApiError',
+      status: 0,
+      code: 'NETWORK',
+      message: expect.stringContaining('无法连接服务端'),
+    })
+  })
+
+  it('keeps downloaded filenames inside the destination directory', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wb-client-dl-safe-'))
+    tempDirs.push(dir)
+    const fetchImpl = vi.fn().mockResolvedValue(
+      new Response(new Uint8Array([1]), {
+        status: 200,
+        headers: {
+          'content-disposition': "attachment; filename*=UTF-8''..%2F..%2Fevil%3A.txt",
+        },
+      }),
+    )
+    const client = createServerApiClient({
+      baseUrl: 'http://srv',
+      token: 't',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    const destDir = join(dir, 'cache')
+    const downloaded = await client.downloadRawFile('rf-safe', destDir)
+    expect(resolve(downloaded)).toBe(resolve(destDir, 'evil_.txt'))
+    expect(existsSync(join(dir, 'evil_.txt'))).toBe(false)
+  })
+
   it('downloads raw files using UTF-8 filename from content-disposition', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'wb-client-dl-'))
     tempDirs.push(dir)

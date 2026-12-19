@@ -3,6 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createWorkbenchApp, type WorkbenchApp } from '../core/app'
 import type { TokenStore } from '../core/settings/localConfig'
+import { AUTH_UNAUTHORIZED_EVENT } from '../shared/channels'
 import { registerIpc } from './ipc'
 
 let workbenchApp: WorkbenchApp | null = null
@@ -59,6 +60,11 @@ app.whenReady().then(() => {
   }
 
   workbenchApp = createWorkbenchApp({ dataDir, defaultProfileRoot, tokenStore })
+  workbenchApp.auth.onUnauthorized(() => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(AUTH_UNAUTHORIZED_EVENT)
+    }
+  })
   registerIpc(ipcMain, workbenchApp, {
     showItemInFolder: (p) => shell.showItemInFolder(p)
   })

@@ -68,6 +68,18 @@ describe('server dynamic tables', () => {
     expect(await listCollectionTables(ctx.db)).toEqual([meta])
   })
 
+  it('creates indexes on raw file id and period for dynamic tables', async () => {
+    await write({ rows: [] })
+    const indexes = await ctx.db.queryRows<{ indexname: string; indexdef: string }>(
+      `SELECT indexname, indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = '聚水潭订单明细'`,
+    )
+    const definitions = indexes.map((index) => index.indexdef)
+    expect(definitions.some((def) => def.includes('("原始文件编号")'))).toBe(true)
+    expect(definitions.some((def) => def.includes('("账期")'))).toBe(true)
+    expect(indexes.every((index) => /[\u4e00-\u9fff]/.test(index.indexname))).toBe(true)
+  })
+
   it('replaces rows for the same rawFileId and appends new columns for new headers', async () => {
     await write({
       rawFileId: 'rf-1',

@@ -33,7 +33,11 @@ interface Fixture {
 const LEGACY_RAW_PATH = '/old/raw/2026-11/jst-orders/account-acc-1/report.json'
 const CONTENT = JSON.stringify([{ 内部订单号: 2450750, 店铺名称: '联调店', 卖家实收: 12.5, SKU: 'A1' }])
 
-function buildFixture(opts: { writeRawFile?: boolean; rawFiles?: Array<Record<string, unknown>> } = {}): Fixture {
+function buildFixture(opts: {
+  writeRawFile?: boolean
+  rawFiles?: Array<Record<string, unknown>>
+  legacyRawPath?: string
+} = {}): Fixture {
   const root = mkdtempSync(join(tmpdir(), 'wb-import-'))
   tempDirs.push(root)
   const sqlitePath = join(root, 'data.db')
@@ -57,7 +61,7 @@ function buildFixture(opts: { writeRawFile?: boolean; rawFiles?: Array<Record<st
     const rawFiles = opts.rawFiles ?? [
       {
         id: 'rf-1',
-        path: LEGACY_RAW_PATH,
+        path: opts.legacyRawPath ?? LEGACY_RAW_PATH,
         sha256: 'h1',
         source: 'jst-orders',
         period: '2026-11',
@@ -228,5 +232,124 @@ describe('legacy SQLite importer', () => {
     const rawRows = await ctx.db.queryRows<{ n: string }>(`SELECT COUNT(*)::text AS n FROM "原始文件"`)
     expect(rawRows[0].n).toBe('0')
     expect(existsSync(join(fixture.dataDir, 'raw'))).toBe(false)
+  })
+
+  it('rejects path traversal and invalid legacy fields before copying or inserting anything', async () => {
+    const cases: Array<{ name: string; raw: Record<string, unknown>; error: RegExp }> = [
+      {
+        name: 'source traversal',
+        raw: { source: '../evil' },
+        error: /Invalid source/,
+      },
+      {
+        name: 'ownerId traversal',
+        raw: { owner_id: 'acc/../../x' },
+        error: /Invalid ownerId/,
+      },
+      {
+        name: 'invalid period',
+        raw: { period: '../bad' },
+        error: /Invalid period/,
+      },
+      {
+        name: 'invalid ownerType',
+        raw: { owner_type: 'account/../x' },
+        error: /Invalid ownerType/,
+      },
+    ]
+    for (const testCase of cases) {
+      const fixture = buildFixture({
+        rawFiles: [
+          {
+            id: 'rf-1',
+            path: LEGACY_RAW_PATH,
+            sha256: 'h1',
+            source: 'jst-orders',
+            period: '2026-11',
+            owner_type: 'account',
+            owner_id: 'acc-1',
+            batch_id: 'b-1',
+            is_current: 1,
+            parse_status: 'done',
+            imported_at: '2026-12-18T00:00:00.000Z',
+            ...testCase.raw,
+          },
+        ],
+      })
+      const ctx = await pg()
+      try {
+        await expect(
+          importLegacySqlite({
+            sqlitePath: fixture.sqlitePath,
+            rawDir: fixture.rawDir,
+            dataDir: fixture.dataDir,
+            db: ctx.db,
+          }),
+          testCase.name,
+        ).rejects.toThrow(testCase.error)
+        const rawRows = await ctx.db.queryRows<{ n: string }>(
+          `SELECT COUNT(*)::text AS n FROM "原始文件"`,
+        )
+        expect(rawRows[0].n, testCase.name).toBe('0')
+        expect(existsSync(join(fixture.dataDir, 'raw')), testCase.name).toBe(false)
+      } finally {
+        await ctx.cleanup()
+      }
+    }
+  })
+
+  it('extracts Windows legacy raw paths safely', async () => {
+    const fixture = buildFixture({
+      legacyRawPath: 'C:\\old\\raw\\2026-11\\jst-orders\\account-acc-1\\report.json',
+    })
+    const ctx = await pg()
+    const summary = await importLegacySqlite({
+      sqlitePath: fixture.sqlitePath,
+      rawDir: fixture.rawDir,
+      dataDir: fixture.dataDir,
+      db: ctx.db,
+    })
+    expect(summary.rawFiles).toBe(1)
+    const rawRows = await ctx.db.queryRows<{ 原始文件名: string; 存储路径: string }>(
+      `SELECT "原始文件名","存储路径" FROM "原始文件" WHERE "编号" = 'rf-1'`,
+    )
+    expect(rawRows[0]).toEqual({
+      原始文件名: 'report.json',
+      存储路径: 'raw/2026-11/jst-orders/account-acc-1/report.json',
+    })
+    expect(existsSync(join(fixture.dataDir, 'raw/2026-11/jst-orders/account-acc-1/report.json'))).toBe(
+      true,
+    )
+  })
+
+  it('rolls back database writes and removes copied files when a later import step fails', async () => {
+    const fixture = buildFixture()
+    const ctx = await pg()
+    await ctx.db.query(
+      `CREATE FUNCTION fail_meta_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+       BEGIN RAISE EXCEPTION 'import boom'; END $$`,
+    )
+    await ctx.db.query(
+      `CREATE TRIGGER fail_meta_insert BEFORE INSERT ON "采集数据表"
+       FOR EACH ROW EXECUTE FUNCTION fail_meta_insert()`,
+    )
+
+    await expect(
+      importLegacySqlite({
+        sqlitePath: fixture.sqlitePath,
+        rawDir: fixture.rawDir,
+        dataDir: fixture.dataDir,
+        db: ctx.db,
+      }),
+    ).rejects.toThrow('import boom')
+    const rawRows = await ctx.db.queryRows<{ n: string }>(`SELECT COUNT(*)::text AS n FROM "原始文件"`)
+    expect(rawRows[0].n).toBe('0')
+    const dynamic = await ctx.db.queryRows<{ t: string | null }>(
+      `SELECT to_regclass('"聚水潭订单明细"')::text AS t`,
+    )
+    expect(dynamic[0].t).toBeNull()
+    expect(existsSync(join(fixture.dataDir, 'raw/2026-11/jst-orders/account-acc-1/report.json'))).toBe(
+      false,
+    )
   })
 })

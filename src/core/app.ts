@@ -39,7 +39,7 @@ import type {
   RawFileInfo,
 } from './data/datasets'
 import { migrate, openDatabase } from './db/database'
-import { createServerApiClient } from './server/client'
+import { createServerApiClient, ServerApiError } from './server/client'
 import { readLocalConfig, writeLocalConfig, type TokenStore } from './settings/localConfig'
 import type { AuthUser, ServerApiClient } from '../shared/serverApi'
 import { createEgoCli, type EgoCli } from './profiles/egoCli'
@@ -67,6 +67,7 @@ export interface WorkbenchApp {
     status(): Promise<{ serverUrl: string; loggedIn: boolean; user: AuthUser | null }>
     login(input: { serverUrl?: string; username: string; password: string }): Promise<AuthUser>
     logout(): Promise<void>
+    onUnauthorized(listener: () => void): () => void
   }
   settings: {
     getProfileRoot(): string
@@ -190,7 +191,24 @@ export function createWorkbenchApp(options: {
 
   let activeClient: ServerApiClient | null = null
   let activeUser: AuthUser | null = null
-  const clearAuth = (): void => {
+  const unauthorizedListeners = new Set<() => void>()
+  const notifyUnauthorized = (): void => {
+    for (const listener of [...unauthorizedListeners]) {
+      try {
+        listener()
+      } catch {
+        // A failing listener must not break other listeners or auth state.
+      }
+    }
+  }
+  const clearAuth = (notify = false): void => {
+    let hadToken = false
+    try {
+      hadToken = tokenStore.get() !== null
+    } catch {
+      hadToken = false
+    }
+    const hadSession = activeClient !== null || activeUser !== null || hadToken
     activeClient = null
     activeUser = null
     try {
@@ -198,13 +216,14 @@ export function createWorkbenchApp(options: {
     } catch {
       // Best effort while clearing state after an unauthorized response.
     }
+    if (notify && hadSession) notifyUnauthorized()
   }
   const getServerClient = (): ServerApiClient => {
     if (activeClient) return activeClient
     const serverUrl = readLocalConfig(configPath)?.serverUrl ?? ''
     const token = tokenStore.get()
     if (!serverUrl || !token) throw new Error('未登录，请先连接服务端')
-    activeClient = createClient({ baseUrl: serverUrl, token, onUnauthorized: clearAuth })
+    activeClient = createClient({ baseUrl: serverUrl, token, onUnauthorized: () => clearAuth(true) })
     return activeClient
   }
 
@@ -236,9 +255,15 @@ export function createWorkbenchApp(options: {
         const user = await getServerClient().me()
         activeUser = user
         return { serverUrl, loggedIn: true, user }
-      } catch {
-        clearAuth()
+      } catch (err) {
+        if (err instanceof ServerApiError && err.status === 401) clearAuth(true)
         return { serverUrl, loggedIn: false, user: null }
+      }
+    },
+    onUnauthorized(listener) {
+      unauthorizedListeners.add(listener)
+      return () => {
+        unauthorizedListeners.delete(listener)
       }
     },
     async login(input) {
@@ -262,7 +287,11 @@ export function createWorkbenchApp(options: {
       }
       writeLocalConfig(configPath, { ...config, serverUrl: rawUrl })
       tokenStore.set(result.token)
-      activeClient = createClient({ baseUrl: rawUrl, token: result.token, onUnauthorized: clearAuth })
+      activeClient = createClient({
+        baseUrl: rawUrl,
+        token: result.token,
+        onUnauthorized: () => clearAuth(true),
+      })
       activeUser = result.user
       return result.user
     },

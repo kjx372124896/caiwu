@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { IngestRawFileResult, ServerApiClient } from '../shared/serverApi'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
+import { createServerApiClient } from './server/client'
 import type { TokenStore } from './settings/localConfig'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
 
@@ -173,6 +174,33 @@ describe('workbench collection with server upload', () => {
     const run = app.collection.getBatch(batchId).runs[0]
     expect(run.status).toBe('failed')
     expect(run.message).toContain('未登录')
+  })
+
+  it('records a Chinese upload failure when the server is unreachable', async () => {
+    const fetchImpl = (async () => {
+      throw new TypeError('fetch failed')
+    }) as unknown as typeof fetch
+    const client = createServerApiClient({ baseUrl: 'http://srv', token: 'tok', fetchImpl })
+    const runScript = async (_item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> => {
+      const file = join(ctx.outDir, 'report.json')
+      writeFileSync(file, '[]', 'utf8')
+      return { status: 'ok', downloads: [{ path: file, name: 'report.json' }] }
+    }
+    const app = openApp({ client, runScript })
+    const cat = app.categories.list().find((c) => c.name === '聚水潭')!
+    const account = await app.accounts.create({ categoryId: cat.id, name: '店A' })
+    const defaults = app.collection.bindings().find((b) => b.itemId === 'jst-orders')!.params
+    app.collection.saveBinding('jst-orders', {
+      categoryId: cat.id,
+      accountIds: [account.id],
+      params: defaults,
+      enabled: true,
+    })
+    const { batchId } = await app.collection.runItem('jst-orders', { period: '2026-11' })
+    await app.collection.whenIdle()
+    const run = app.collection.getBatch(batchId).runs[0]
+    expect(run.status).toBe('failed')
+    expect(run.message).toContain('入库失败：无法连接服务端')
   })
 
   it('blocks account deletion when server reports collected data and allows it otherwise', async () => {

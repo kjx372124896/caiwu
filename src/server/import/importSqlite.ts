@@ -1,8 +1,14 @@
 import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import {
+  assertPathInside,
+  assertSafePathSegment,
+  PERIOD_RE,
+  safeFileName,
+} from '../data/pathSafety'
 import { quoteIdent, type PgDb } from '../db/pgDb'
-import { writeCollectionRows } from '../data/tables'
+import { writeCollectionRowsInTransaction } from '../data/tables'
 
 export interface ImportLegacySqliteInput {
   sqlitePath: string
@@ -55,6 +61,15 @@ const LEGACY_TABLE_MAP: Record<string, { itemId: string; tableName: string }> = 
 }
 
 const LEGACY_SYSTEM_COLUMNS = new Set(['_wb_row_id', '_wb_raw_file_id', '_wb_account_id', '_wb_period'])
+
+function legacyFileName(legacyPath: string): string {
+  const normalized = String(legacyPath ?? '').replace(/\\/g, '/')
+  const raw = basename(normalized)
+  if (!raw || raw === '.' || raw === '..') {
+    throw new Error(`无效的原始文件路径：${String(legacyPath)}`)
+  }
+  return safeFileName(raw)
+}
 
 function parseLegacyColumns(text: string): string[] {
   try {
@@ -152,7 +167,15 @@ export async function importLegacySqlite(
   const legacy = readLegacyData(sqlitePath)
 
   const rawPlans = legacy.rawFiles.map((file) => {
-    const fileName = basename(file.path)
+    if (!PERIOD_RE.test(file.period)) {
+      throw new Error(`Invalid period "${file.period}": expected YYYY-MM`)
+    }
+    if (file.owner_type !== 'account') {
+      throw new Error(`Invalid ownerType "${String(file.owner_type)}"`)
+    }
+    assertSafePathSegment(file.source, 'source')
+    assertSafePathSegment(file.owner_id, 'ownerId')
+    const fileName = legacyFileName(file.path)
     const sourcePath = join(
       rawDir,
       file.period,
@@ -161,12 +184,15 @@ export async function importLegacySqlite(
       fileName,
     )
     const relativePath = `raw/${file.period}/${file.source}/account-${file.owner_id}/${fileName}`
+    const destPath = join(dataDir, relativePath)
+    assertPathInside(rawDir, sourcePath, '原始文件')
+    assertPathInside(dataDir, destPath, '原始文件')
     return {
       file,
       fileName,
       sourcePath,
       relativePath,
-      destPath: join(dataDir, relativePath),
+      destPath,
     }
   })
 
@@ -184,6 +210,8 @@ export async function importLegacySqlite(
       copiedFiles.push(plan.destPath)
     }
 
+    const importedTables: string[] = []
+    let rowCount = 0
     await db.withTransaction(async (tx) => {
       for (const plan of rawPlans) {
         const { file } = plan
@@ -209,40 +237,38 @@ export async function importLegacySqlite(
           ],
         )
       }
-    })
 
-    const importedTables: string[] = []
-    let rowCount = 0
-    for (const table of legacy.tables) {
-      const groups = new Map<string, DynamicRow[]>()
-      for (const row of table.rows) {
-        const rawFileId = String(row['_wb_raw_file_id'] ?? '')
-        const bucket = groups.get(rawFileId) ?? []
-        bucket.push(row)
-        groups.set(rawFileId, bucket)
+      for (const table of legacy.tables) {
+        const groups = new Map<string, DynamicRow[]>()
+        for (const row of table.rows) {
+          const rawFileId = String(row['_wb_raw_file_id'] ?? '')
+          const bucket = groups.get(rawFileId) ?? []
+          bucket.push(row)
+          groups.set(rawFileId, bucket)
+        }
+        for (const [rawFileId, groupRows] of groups) {
+          const accountId = String(groupRows[0]['_wb_account_id'] ?? '')
+          const period = String(groupRows[0]['_wb_period'] ?? '')
+          const rows = groupRows.map((rawRow) => {
+            const record: Record<string, unknown> = {}
+            for (const column of table.columns) record[column] = rawRow[column]
+            return record
+          })
+          await writeCollectionRowsInTransaction(tx, {
+            itemId: table.itemId,
+            tableName: table.tableName,
+            title: table.title,
+            rawFileId,
+            accountId,
+            period,
+            rows,
+            now: now().toISOString(),
+          })
+          rowCount += rows.length
+        }
+        if (groups.size > 0) importedTables.push(table.tableName)
       }
-      for (const [rawFileId, groupRows] of groups) {
-        const accountId = String(groupRows[0]['_wb_account_id'] ?? '')
-        const period = String(groupRows[0]['_wb_period'] ?? '')
-        const rows = groupRows.map((rawRow) => {
-          const record: Record<string, unknown> = {}
-          for (const column of table.columns) record[column] = rawRow[column]
-          return record
-        })
-        await writeCollectionRows(db, {
-          itemId: table.itemId,
-          tableName: table.tableName,
-          title: table.title,
-          rawFileId,
-          accountId,
-          period,
-          rows,
-          now: now().toISOString(),
-        })
-        rowCount += rows.length
-      }
-      if (groups.size > 0) importedTables.push(table.tableName)
-    }
+    })
 
     return { rawFiles: rawPlans.length, tables: importedTables, rows: rowCount }
   } catch (err) {

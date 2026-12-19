@@ -100,7 +100,7 @@ describe('data upload and download routes', () => {
         url: `/api/raw-files/${result.rawFile.id}/download`,
         headers: { authorization: `Bearer ${token}` },
       })
-      expect(download.statusCode).toBe(200)
+      expect(download.statusCode, download.body).toBe(200)
       expect(download.body).toBe(content)
       expect(download.headers['content-disposition']).toContain(
         `filename*=UTF-8''${encodeURIComponent('订单报表.json')}`,
@@ -124,6 +124,68 @@ describe('data upload and download routes', () => {
         payload: unauthBody.payload,
       })
       expect(unauth.statusCode).toBe(401)
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('returns 400 for upload validation and business errors instead of 500', async () => {
+    const app = createServer({ db: ctx.db, dataDir })
+    try {
+      const login = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'admin', password: 'pw' },
+      })
+      const headers = {
+        authorization: `Bearer ${(login.json() as { result: { token: string } }).result.token}`,
+      }
+      const cases: Array<{ name: string; fields: Record<string, string>; message: RegExp }> = [
+        {
+          name: 'unknown item',
+          fields: { itemId: 'nope' },
+          message: /未注册的采集项/,
+        },
+        {
+          name: 'invalid period',
+          fields: { period: '2026-13' },
+          message: /Invalid period/,
+        },
+        {
+          name: 'ownerId traversal',
+          fields: { accountId: '../escape' },
+          message: /Invalid ownerId/,
+        },
+        {
+          name: 'malformed params',
+          fields: { params: '{bad' },
+          message: /参数格式错误/,
+        },
+      ]
+      for (const testCase of cases) {
+        const body = multipart(
+          {
+            itemId: 'jst-orders',
+            period: '2026-11',
+            accountId: 'acc-route',
+            accountName: '路由账号',
+            params: '{}',
+            fileName: 'a.json',
+            ...testCase.fields,
+          },
+          { name: 'a.json', content: '[]' },
+        )
+        const res = await app.inject({
+          method: 'POST',
+          url: '/api/raw-files',
+          headers: { ...headers, 'content-type': body.contentType },
+          payload: body.payload,
+        })
+        expect(res.statusCode, testCase.name).toBe(400)
+        const error = (res.json() as { error: { message: string } }).error
+        expect(error.message, testCase.name).toMatch(testCase.message)
+        expect(error.message, testCase.name).not.toContain('服务器内部错误')
+      }
     } finally {
       await app.close()
     }

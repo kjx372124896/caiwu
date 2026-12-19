@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { createReadStream, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { copyFile, readFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import { parseExportFields } from '../../core/collection/items/jstExportConfig'
 import type { CollectionRegistry } from '../../core/collection/registry'
@@ -7,6 +8,8 @@ import { parseJsonRows } from '../../core/collection/rowParsing'
 import type { CollectionItem } from '../../core/collection/types'
 import { readSheetRows } from '../../core/imports/sheet'
 import type { PgDb } from '../db/pgDb'
+import { ValidationError } from '../httpError'
+import { assertSafePathSegment, PERIOD_RE, safeFileName } from './pathSafety'
 import { writeCollectionRows } from './tables'
 
 export interface RawFileRecord {
@@ -51,7 +54,6 @@ interface RawFileRow {
 
 const RAW_FILE_COLUMNS =
   '"编号","存储路径","哈希","来源","账期","所属类型","所属编号","所属名称","版本批次编号","是否当前","解析状态","采集时间"'
-const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
@@ -74,26 +76,16 @@ function mapRawFile(row: RawFileRow): RawFileRecord {
   }
 }
 
-function assertSafePathSegment(value: string, field: 'source' | 'ownerId'): void {
-  if (
-    value === '.' ||
-    value.includes('..') ||
-    value.includes('/') ||
-    value.includes('\\') ||
-    value.includes('\0')
-  ) {
-    throw new Error(`Invalid ${field} "${value}": must not contain path separators or ".."`)
-  }
-}
-
-function safeFileName(name: string): string {
-  const base = basename(name || 'file')
-  const cleaned = base.replace(/[\u0000-\u001f\u007f]/g, '').replace(/[\\/]/g, '_').trim()
-  return cleaned || 'file'
-}
-
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
+}
+
+async function hashFile(filePath: string): Promise<string> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(filePath)) {
+    hash.update(chunk as Buffer)
+  }
+  return hash.digest('hex')
 }
 
 async function findRawFile(
@@ -122,7 +114,7 @@ async function parseRowsFromFile(
 ): Promise<{ rows: Record<string, unknown>[]; parseErrors: { rowNumber?: number; message: string }[] }> {
   const ext = extname(input.fileName || input.filePath).toLowerCase()
   if (ext === '.json') {
-    const text = readFileSync(input.filePath, 'utf8')
+    const text = await readFile(input.filePath, 'utf8')
     const parsed = parseJsonRows(text)
     return { rows: parsed.rows, parseErrors: parsed.errors }
   }
@@ -162,22 +154,32 @@ export async function importRawFileAndIngest(
   deps: { dataDir: string; now?: () => Date; newId?: () => string },
 ): Promise<IngestRawFileResult> {
   if (!PERIOD_RE.test(input.period)) {
-    throw new Error(`Invalid period "${input.period}": expected YYYY-MM`)
+    throw new ValidationError(`Invalid period "${input.period}": expected YYYY-MM`)
   }
-  if (!input.sourceFile) throw new Error('sourceFile is required')
-  if (typeof input.ownerId !== 'string' || !input.ownerId.trim()) throw new Error('ownerId is required')
-  if (typeof input.source !== 'string' || !input.source.trim()) throw new Error('source is required')
-  if (input.ownerType !== 'account') throw new Error(`Invalid ownerType "${String(input.ownerType)}"`)
+  if (!input.sourceFile) throw new ValidationError('sourceFile is required')
+  if (typeof input.ownerId !== 'string' || !input.ownerId.trim()) {
+    throw new ValidationError('ownerId is required')
+  }
+  if (typeof input.source !== 'string' || !input.source.trim()) {
+    throw new ValidationError('source is required')
+  }
+  if (input.ownerType !== 'account') {
+    throw new ValidationError(`Invalid ownerType "${String(input.ownerType)}"`)
+  }
   assertSafePathSegment(input.source, 'source')
   assertSafePathSegment(input.ownerId, 'ownerId')
 
-  const item = registry.get(input.source)
+  let item: CollectionItem
+  try {
+    item = registry.get(input.source)
+  } catch (err) {
+    throw new ValidationError(errorMessage(err))
+  }
   const now = deps.now ?? (() => new Date())
   const newId = deps.newId ?? randomUUID
   const dataDir = deps.dataDir
 
-  const bytes = readFileSync(input.sourceFile)
-  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  const sha256 = await hashFile(input.sourceFile)
 
   let rawFile = await findRawFile(db, {
     source: input.source,
@@ -200,7 +202,7 @@ export async function importRawFileAndIngest(
     ].join('/')
     const dest = join(dataDir, ...relativePath.split('/'))
     mkdirSync(dirname(dest), { recursive: true })
-    copyFileSync(input.sourceFile, dest)
+    await copyFile(input.sourceFile, dest)
     const importedAt = now().toISOString()
     try {
       await db.withTransaction(async (tx) => {
@@ -261,7 +263,7 @@ export async function importRawFileAndIngest(
   const filePath = join(dataDir, ...rawFile.path.split('/'))
   if (!existsSync(filePath)) {
     mkdirSync(dirname(filePath), { recursive: true })
-    copyFileSync(input.sourceFile, filePath)
+    await copyFile(input.sourceFile, filePath)
   }
 
   let rows: Record<string, unknown>[] = []

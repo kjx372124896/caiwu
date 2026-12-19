@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -78,6 +78,9 @@ function stubWorkbench(): WorkbenchApi {
     },
     exceptions: {
       setDisposition: vi.fn().mockResolvedValue(undefined),
+    },
+    events: {
+      onUnauthorized: vi.fn(() => () => {}),
     },
   }
   window.workbench = api as unknown as WorkbenchApi
@@ -166,6 +169,21 @@ describe('App', () => {
     })
     expect(await screen.findByRole('navigation', { name: '主导航' })).toBeInTheDocument()
     expect(screen.getByText(/管理员/)).toBeInTheDocument()
+  })
+
+  it('returns to the login screen when the server reports an unauthorized event', async () => {
+    const api = stubWorkbench()
+    render(<App />)
+    await screen.findByRole('navigation', { name: '主导航' })
+
+    const events = api.events as unknown as {
+      onUnauthorized: ReturnType<typeof vi.fn>
+    }
+    expect(events.onUnauthorized).toHaveBeenCalledTimes(1)
+    const listener = events.onUnauthorized.mock.calls[0][0] as () => void
+    act(() => listener())
+    expect(await screen.findByLabelText('用户名')).toBeInTheDocument()
+    expect(screen.getByLabelText('服务端地址')).toHaveValue('http://srv')
   })
 
   it('logs out back to the login screen', async () => {
