@@ -1,6 +1,4 @@
 import type { ZodType } from 'zod'
-import type { DatasetDef } from '../data/datasets'
-import type { RawFile } from '../imports/rawFiles'
 
 export interface ParamField {
   key: string
@@ -38,19 +36,6 @@ export interface ScriptResult {
   data?: unknown
 }
 
-export interface ParseInput {
-  rawFile: RawFile
-  period: string
-  accountId: string
-  params: Record<string, unknown>
-  log(msg: string): void
-}
-
-export interface ParsedOutput {
-  rows: { datasetId: string; rows: Record<string, unknown>[] }[]
-  errors: { rowNumber?: number; message: string }[]
-}
-
 export interface CollectionItem {
   id: string
   name: string
@@ -58,9 +43,10 @@ export interface CollectionItem {
   categoryHint: string
   paramFields: ParamField[]
   paramsSchema: ZodType
-  datasets: DatasetDef[]
+  /** Physical PostgreSQL table that stores raw JSON rows for this item (Chinese table name). */
+  tableName: string
+  tableTitle: string
   buildScript(ctx: ScriptContext): string
-  parse?(input: ParseInput): Promise<ParsedOutput> | ParsedOutput
 }
 
 export interface CollectionItemInfo {
@@ -69,5 +55,6 @@ export interface CollectionItemInfo {
   description: string
   categoryHint: string
   paramFields: ParamField[]
-  datasets: DatasetDef[]
+  tableName: string
+  tableTitle: string
 }

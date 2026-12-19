@@ -184,7 +184,7 @@ describe('jstOrdersItem metadata', () => {
     expect(jstOrdersItem.description).toContain('导出')
     expect(jstOrdersItem.description).toContain('导出订单页面')
     expect(jstOrdersItem.description).toContain('付款时间')
-    expect(jstOrdersItem.tableName).toBe('jst_orders_data')
+    expect(jstOrdersItem.tableName).toBe('聚水潭订单明细')
     expect(jstOrdersItem.tableTitle).toBe('聚水潭订单明细')
     expect(jstOrdersItem.paramFields).toEqual([
       {
@@ -928,12 +928,18 @@ describe('jstOrdersPure helpers', () => {
 })
 
 describe('built-in collection items', () => {
-  it('exports and registers only the jst-orders item', () => {
-    expect(BUILTIN_COLLECTION_ITEMS).toEqual([jstOrdersItem])
+  it('exports and registers the jst-orders and alibaba-orders items', () => {
+    expect(BUILTIN_COLLECTION_ITEMS.map((item) => item.id)).toEqual([
+      'jst-orders',
+      'alibaba-orders',
+    ])
     const items = createCollectionRegistry()
     for (const item of BUILTIN_COLLECTION_ITEMS) items.register(item)
-    expect(items.list().map((item) => item.id)).toEqual(['jst-orders'])
-    expect(items.listInfo().map((info) => info.tableName)).toEqual(['jst_orders_data'])
+    expect(items.list().map((item) => item.id)).toEqual(['jst-orders', 'alibaba-orders'])
+    expect(items.listInfo().map((info) => info.tableName)).toEqual([
+      '聚水潭订单明细',
+      '阿里巴巴订单明细',
+    ])
     expect(() => items.get('jst-refunds')).toThrow('未注册的采集项：jst-refunds')
   })
 })

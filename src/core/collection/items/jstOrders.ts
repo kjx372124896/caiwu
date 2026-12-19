@@ -23,7 +23,7 @@ export const jstOrdersItem: CollectionItem = {
       z.string().trim().default(DEFAULT_JST_EXPORT_FIELDS_TEXT),
     ),
   }),
-  tableName: 'jst_orders_data',
+  tableName: '聚水潭订单明细',
   tableTitle: '聚水潭订单明细',
   buildScript: buildJstOrdersScript,
 }
