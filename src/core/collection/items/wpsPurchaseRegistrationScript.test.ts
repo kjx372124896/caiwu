@@ -153,8 +153,10 @@ describe('kdocsPageStep WPSOpenApi adapter', () => {
 
   it('reads used-range info and chunk rows through sheet.Range with A1 addresses', async () => {
     const addresses: string[] = []
+    let activated = 0
     const sheet = {
       Name: '采购登记',
+      Activate: () => { activated += 1; return Promise.resolve() },
       UsedRange: {
         Row: 3,
         Column: 2,
@@ -194,6 +196,7 @@ describe('kdocsPageStep WPSOpenApi adapter', () => {
       ],
     })
     expect(addresses).toEqual(['B3:D4'])
+    expect(activated).toBe(1)
   })
 
   it('normalizes single-row range values in 1D or 2D shapes', async () => {

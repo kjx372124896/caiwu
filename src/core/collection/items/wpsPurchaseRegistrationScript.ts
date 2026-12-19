@@ -141,13 +141,26 @@ export async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
     return { names: names }
   }
 
+  async function activateSheet(sheet: any, sheetName: string): Promise<void> {
+    const cache = getCache()
+    if (cache.activatedSheet === sheetName) return
+    try {
+      if (sheet && typeof sheet.Activate === 'function') await sheet.Activate()
+    } catch (err) {}
+    cache.activatedSheet = sheetName
+  }
+
   async function findSheet(sheetName: string): Promise<any> {
     const sheets = await getSheets()
     if (!sheets) return { pending: true }
     const cache = getCache()
     if (!cache.sheetByName) cache.sheetByName = {}
     const wanted = String(sheetName || '')
-    if (cache.sheetByName[wanted]) return { sheet: cache.sheetByName[wanted] }
+    if (cache.sheetByName[wanted]) {
+      const sheet = cache.sheetByName[wanted]
+      await activateSheet(sheet, wanted)
+      return { sheet: sheet }
+    }
     for (let i = 1; i <= sheets.count; i++) {
       let sheet = null
       let name = ''
@@ -159,6 +172,7 @@ export async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
       }
       if (name === wanted || name.trim() === wanted.trim()) {
         cache.sheetByName[wanted] = sheet
+        await activateSheet(sheet, wanted)
         return { sheet: sheet }
       }
     }
