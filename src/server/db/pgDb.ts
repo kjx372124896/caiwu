@@ -1,4 +1,4 @@
-import { Client, Pool, type PoolClient, type QueryResultRow } from 'pg'
+import { Client, Pool, type PoolClient } from 'pg'
 
 export function quoteIdent(name: string): string {
   return '"' + name.replace(/"/g, '""') + '"'
@@ -10,11 +10,11 @@ export interface PgQueryResult<R> {
 }
 
 export interface PgDb {
-  query<R extends QueryResultRow = Record<string, unknown>>(
+  query<R = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
   ): Promise<PgQueryResult<R>>
-  queryRows<R extends Record<string, unknown> = Record<string, unknown>>(
+  queryRows<R = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
   ): Promise<R[]>
@@ -22,20 +22,20 @@ export interface PgDb {
 }
 
 type Queryable = {
-  query<R extends QueryResultRow = Record<string, unknown>>(
+  query<R = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
   ): Promise<{ rows: R[]; rowCount: number | null }>
 }
 
 function createClientDb(client: PoolClient): PgDb {
-  const query: PgDb['query'] = async (sql, params) => {
+  const query: PgDb['query'] = async <R,>(sql: string, params?: unknown[]) => {
     const res = await client.query(sql, params as unknown[])
-    return { rows: res.rows, rowCount: res.rowCount ?? null }
+    return { rows: res.rows as R[], rowCount: res.rowCount ?? null }
   }
   return {
     query,
-    queryRows: async (sql, params) => (await query(sql, params)).rows,
+    queryRows: async <R,>(sql: string, params?: unknown[]) => (await query<R>(sql, params)).rows,
     withTransaction: async () => {
       throw new Error('不支持嵌套事务')
     },
@@ -47,13 +47,13 @@ export function createPgPool(connectionString: string, schema = '工作台'): Po
 }
 
 export function createPgDb(pool: Pool): PgDb {
-  const query: PgDb['query'] = async (sql, params) => {
+  const query: PgDb['query'] = async <R,>(sql: string, params?: unknown[]) => {
     const res = await pool.query(sql, params as unknown[])
-    return { rows: res.rows, rowCount: res.rowCount ?? null }
+    return { rows: res.rows as R[], rowCount: res.rowCount ?? null }
   }
   return {
     query,
-    queryRows: async (sql, params) => (await query(sql, params)).rows,
+    queryRows: async <R,>(sql: string, params?: unknown[]) => (await query<R>(sql, params)).rows,
     withTransaction: async <T>(fn: (tx: PgDb) => Promise<T>): Promise<T> => {
       const client = await pool.connect()
       try {

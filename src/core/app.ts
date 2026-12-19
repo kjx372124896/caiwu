@@ -342,7 +342,18 @@ export function createWorkbenchApp(options: {
           item,
           { period, params: binding.params, stores },
           {
-            compute: (computeInput) => getServerClient().computeStatistic(computeInput),
+            compute: (computeInput) =>
+              getServerClient().computeStatistic({
+                itemId: computeInput.itemId,
+                period: computeInput.period,
+                params:
+                  typeof computeInput.params === 'object' &&
+                  computeInput.params !== null &&
+                  !Array.isArray(computeInput.params)
+                    ? (computeInput.params as Record<string, unknown>)
+                    : {},
+                stores: computeInput.stores,
+              }),
             now,
             newId,
           },

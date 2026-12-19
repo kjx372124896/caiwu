@@ -8,7 +8,7 @@ export interface StoreAccount {
 }
 
 export interface StatQueryable {
-  queryRows<R extends Record<string, unknown> = Record<string, unknown>>(
+  queryRows<R = Record<string, unknown>>(
     sql: string,
     params?: unknown[],
   ): Promise<R[]>

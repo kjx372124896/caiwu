@@ -98,7 +98,10 @@ export function App(): JSX.Element {
         setAuthState({ status: 'loggedOut', serverUrl: status.serverUrl })
       }
     } catch {
-      setAuthState({ status: 'loggedOut', serverUrl: authState.serverUrl })
+      setAuthState({
+        status: 'loggedOut',
+        serverUrl: authState.status === 'loading' ? '' : authState.serverUrl,
+      })
     }
   }
 
