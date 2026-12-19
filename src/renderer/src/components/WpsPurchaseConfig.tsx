@@ -147,7 +147,14 @@ export default function WpsPurchaseConfig({
                     id={`wps-sheet-${spreadsheet.id}`}
                     disabled={disabled || info.loadingSheets}
                     value={table.sheetName}
-                    onChange={(event) => update(spreadsheet.id, { sheetName: event.target.value })}
+                    onChange={(event) => {
+                      const sheetName = event.target.value
+                      update(spreadsheet.id, { sheetName })
+                      patchMeta(spreadsheet.id, { columns: [], error: '' })
+                      if (sheetName.trim()) {
+                        void readColumns({ ...table, sheetName })
+                      }
+                    }}
                   >
                     <option value="">请选择子表</option>
                     {withSaved(table.sheetName, info.sheets).map((name) => (

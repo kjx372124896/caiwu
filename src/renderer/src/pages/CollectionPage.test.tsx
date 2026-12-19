@@ -438,10 +438,21 @@ describe('CollectionPage', () => {
       expect(api.collection.inspectWpsSpreadsheet).toHaveBeenCalledWith({ spreadsheetId: 'ws-1' }),
     )
     await user.selectOptions(within(dialog).getByLabelText('子表'), '采购登记')
-    await user.click(within(dialog).getByRole('button', { name: '读取表头' }))
     await waitFor(() =>
       expect(api.collection.inspectWpsSpreadsheet).toHaveBeenCalledWith({
         spreadsheetId: 'ws-1', sheetName: '采购登记', headerRow: 1,
+      }),
+    )
+    await waitFor(() =>
+      expect(
+        within(within(dialog).getByLabelText('日期')).getByRole('option', { name: '日期' }),
+      ).toBeInTheDocument(),
+    )
+    fireEvent.change(within(dialog).getByLabelText('表头行号'), { target: { value: '2' } })
+    await user.click(within(dialog).getByRole('button', { name: '读取表头' }))
+    await waitFor(() =>
+      expect(api.collection.inspectWpsSpreadsheet).toHaveBeenCalledWith({
+        spreadsheetId: 'ws-1', sheetName: '采购登记', headerRow: 2,
       }),
     )
     const fieldLabels: Record<string, string> = {
@@ -461,7 +472,7 @@ describe('CollectionPage', () => {
           {
             spreadsheetId: 'ws-1',
             sheetName: '采购登记',
-            headerRow: 1,
+            headerRow: 2,
             columns: {
               date: '日期', subOrderNo: '子订单号', purchaseNo: '采购单号',
               purchaseAmount: '采购金额', refundAmount: '退款金额',
