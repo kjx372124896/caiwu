@@ -46,6 +46,8 @@ export interface CollectionItem {
   /** Physical PostgreSQL table that stores raw JSON rows for this item (Chinese table name). */
   tableName: string
   tableTitle: string
+  /** Optional fixed business columns that must exist even when a run has zero rows. */
+  fixedColumns?: string[]
   buildScript(ctx: ScriptContext): string
 }
 

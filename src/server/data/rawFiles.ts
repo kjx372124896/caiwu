@@ -314,6 +314,7 @@ async function ingestResolvedFile(
       accountId: input.ownerId,
       period: input.period,
       rows,
+      fixedColumns: item.fixedColumns,
       now: now().toISOString(),
     })
     await markParseStatus(db, rawFile.id, 'done')

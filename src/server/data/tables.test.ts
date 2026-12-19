@@ -68,6 +68,40 @@ describe('server dynamic tables', () => {
     expect(await listCollectionTables(ctx.db)).toEqual([meta])
   })
 
+  it('creates fixed columns even when there are no rows', async () => {
+    const meta = await write({
+      itemId: 'wps-purchase-registration',
+      tableName: '采购登记明细',
+      title: '采购登记明细',
+      rows: [],
+      fixedColumns: ['店铺', '日期', '子订单编号', '采购单号', '登记采购金额', '登记退款金额'],
+    })
+    expect(meta.columns.map((column) => column.原始表头)).toEqual([
+      '店铺', '日期', '子订单编号', '采购单号', '登记采购金额', '登记退款金额',
+    ])
+    const cols = await ctx.db.queryRows<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = '采购登记明细'
+        ORDER BY ordinal_position`,
+    )
+    expect(cols.map((c) => c.column_name)).toEqual([
+      '行序号', '原始文件编号', '账号编号', '账期',
+      '店铺', '日期', '子订单编号', '采购单号', '登记采购金额', '登记退款金额',
+    ])
+
+    const withRows = await write({
+      itemId: 'wps-purchase-registration',
+      tableName: '采购登记明细',
+      title: '采购登记明细',
+      rawFileId: 'rf-wps',
+      rows: [{ 店铺: '店铺一号', 日期: '2026-11-02', 子订单编号: 'SO-1', 采购单号: 'PO-1', 登记采购金额: '10', 登记退款金额: '0' }],
+      fixedColumns: ['店铺', '日期', '子订单编号', '采购单号', '登记采购金额', '登记退款金额'],
+    })
+    expect(withRows.columns.map((column) => column.原始表头)).toEqual([
+      '店铺', '日期', '子订单编号', '采购单号', '登记采购金额', '登记退款金额',
+    ])
+  })
+
   it('creates indexes on raw file id and period for dynamic tables', async () => {
     await write({ rows: [] })
     const indexes = await ctx.db.queryRows<{ indexname: string; indexdef: string }>(

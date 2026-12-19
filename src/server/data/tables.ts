@@ -88,6 +88,7 @@ export interface WriteCollectionRowsInput {
   accountId: string
   period: string
   rows: Record<string, unknown>[]
+  fixedColumns?: string[]
   now: string
 }
 
@@ -96,6 +97,7 @@ const INSERT_CHUNK_SIZE = 200
 function collectHeaders(
   rows: Record<string, unknown>[],
   existing: DynamicColumnMeta[],
+  fixedColumns: string[] = [],
 ): string[] {
   const seen = new Set<string>()
   const headers: string[] = []
@@ -103,6 +105,11 @@ function collectHeaders(
     if (seen.has(column.原始表头)) continue
     seen.add(column.原始表头)
     headers.push(column.原始表头)
+  }
+  for (const column of fixedColumns) {
+    if (typeof column !== 'string' || column === '' || seen.has(column)) continue
+    seen.add(column)
+    headers.push(column)
   }
   for (const row of rows) {
     for (const key of Object.keys(row)) {
@@ -170,7 +177,7 @@ export async function writeCollectionRowsInTransaction(
   )
   const actualColumns = new Set(actualRows.map((row) => row.column_name))
 
-  const headers = collectHeaders(input.rows, existing?.columns ?? [])
+  const headers = collectHeaders(input.rows, existing?.columns ?? [], input.fixedColumns)
   const plan = planDynamicColumns(headers, existing?.columns ?? [], input.rows, input.tableName)
 
   for (const column of plan.columns) {
