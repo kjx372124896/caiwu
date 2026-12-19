@@ -60,3 +60,5 @@ export interface CollectionItemInfo {
   tableName: string
   tableTitle: string
 }
+
+export type WpsSpreadsheetInspectResult = { sheets: string[] } | { columns: string[] }

@@ -31,6 +31,7 @@ import type {
   CollectionItemInfo,
   ScriptContext,
   ScriptResult,
+  WpsSpreadsheetInspectResult,
 } from './collection/types'
 import type {
   DatasetDef,
@@ -44,6 +45,14 @@ import { createServerApiClient, ServerApiError } from './server/client'
 import { readLocalConfig, writeLocalConfig, type TokenStore } from './settings/localConfig'
 import type { AuthUser, IngestRawFileResult, ServerApiClient } from '../shared/serverApi'
 import { ensureBuiltInWpsAccount } from './accounts/wpsAccount'
+import { WPS_ACCOUNT_ID, WPS_CATEGORY_ID } from './accounts/wpsConstants'
+import {
+  createWpsSpreadsheetService,
+  type WpsSpreadsheetEntry,
+  type WpsSpreadsheet,
+} from './accounts/wpsSpreadsheets'
+import { WPS_PURCHASE_ITEM_ID, wpsPurchaseParamsSchema } from './collection/items/wpsPurchaseRegistration'
+import { buildWpsInspectSpreadsheetScript } from './collection/items/wpsPurchaseRegistrationScript'
 import { createEgoCli, type EgoCli } from './profiles/egoCli'
 import { createProfileBrowser, type ProfileBrowser } from './profiles/profileBrowser'
 import {
@@ -123,8 +132,17 @@ export interface WorkbenchApp {
     listBatches(limit?: number): CollectionBatchSummary[]
     retryRun(runId: string): Promise<{ runId: string }>
     cancelBatch(batchId: string): void
+    inspectWpsSpreadsheet(input: {
+      spreadsheetId: string
+      sheetName?: string
+      headerRow?: number
+    }): Promise<WpsSpreadsheetInspectResult>
     /** Test-only helper (not part of WorkbenchApi / CHANNELS): resolves when the active run queue is idle. */
     whenIdle(): Promise<void>
+  }
+  wpsSpreadsheets: {
+    list(filter?: { accountId?: string }): WpsSpreadsheet[]
+    replaceForAccount(accountId: string, entries: WpsSpreadsheetEntry[]): WpsSpreadsheet[]
   }
   data: {
     datasets(): Promise<DatasetDef[]>
@@ -174,6 +192,7 @@ export function createWorkbenchApp(options: {
   ego?: EgoCli
   profileBrowser?: ProfileBrowser
   runScript?: (item: CollectionItem, ctx: ScriptContext) => Promise<ScriptResult>
+  runInspectScript?: (script: string) => Promise<ScriptResult>
   now?: () => Date
   newId?: () => string
   tokenStore?: TokenStore
@@ -352,6 +371,47 @@ export function createWorkbenchApp(options: {
     now,
     newId,
   })
+  const wpsSpreadsheets = createWpsSpreadsheetService(db, { now, newId })
+  const runInspectScript =
+    options.runInspectScript ??
+    (async (script: string): Promise<ScriptResult> =>
+      (await runEgoScript({ script, timeoutMs: 60000 })).result)
+
+  const inspectWpsSpreadsheet: WorkbenchApp['collection']['inspectWpsSpreadsheet'] = async (input) => {
+    const spreadsheet = wpsSpreadsheets.list().find((row) => row.id === input?.spreadsheetId)
+    if (!spreadsheet) throw new Error('在线表格绑定不存在或已删除，请重新配置')
+    const wpsAccount = accounts.get(WPS_ACCOUNT_ID)
+    const script = buildWpsInspectSpreadsheetScript({
+      taskSpaceName: 'wb-wps-inspect-' + newId().slice(0, 8),
+      profileDirName: wpsAccount.profileDirName,
+      url: spreadsheet.url,
+      sheetName: input.sheetName,
+      headerRow: input.headerRow,
+    })
+    const result = await runInspectScript(script)
+    if (result.status === 'login_required') {
+      throw new Error('WPS 登录已失效，请先打开 WPS 环境登录后再读取')
+    }
+    if (result.status !== 'ok') throw new Error(result.message || '读取金山文档表格失败')
+    const data =
+      result.data && typeof result.data === 'object'
+        ? (result.data as Record<string, unknown>)
+        : null
+    if (input.sheetName) {
+      const columns =
+        data && Array.isArray(data.columns)
+          ? data.columns.filter((entry): entry is string => typeof entry === 'string')
+          : null
+      if (!columns) throw new Error('读取金山文档表头失败：返回数据无效')
+      return { columns }
+    }
+    const sheets =
+      data && Array.isArray(data.sheets)
+        ? data.sheets.filter((entry): entry is string => typeof entry === 'string')
+        : null
+    if (!sheets) throw new Error('读取金山文档子表失败：返回数据无效')
+    return { sheets }
+  }
 
   // Native deletion yields to other IPC calls. Keep collection writes from adding references meanwhile.
   const removingAccounts = new Set<string>()
@@ -466,6 +526,21 @@ export function createWorkbenchApp(options: {
       bindings: () => collectionRunner.bindings(),
       saveBinding: (itemId, input) => {
         assertNoAccountRemoval()
+        if (itemId === WPS_PURCHASE_ITEM_ID) {
+          const params = wpsPurchaseParamsSchema.parse(input.params)
+          const known = new Set(wpsSpreadsheets.list().map((row) => row.id))
+          for (const table of params.tables) {
+            if (!known.has(table.spreadsheetId)) {
+              throw new Error('在线表格绑定不存在或已删除，请重新配置')
+            }
+          }
+          return collectionRunner.saveBinding(itemId, {
+            ...input,
+            categoryId: WPS_CATEGORY_ID,
+            accountIds: [WPS_ACCOUNT_ID],
+            params: params as unknown as Record<string, unknown>,
+          })
+        }
         return collectionRunner.saveBinding(itemId, input)
       },
       run: async (input) => {
@@ -484,7 +559,13 @@ export function createWorkbenchApp(options: {
         return collectionRunner.retryRun(runId)
       },
       cancelBatch: (batchId) => collectionRunner.cancelBatch(batchId),
+      inspectWpsSpreadsheet,
       whenIdle: () => collectionRunner.whenIdle(),
+    },
+    wpsSpreadsheets: {
+      list: (filter) => wpsSpreadsheets.list(filter),
+      replaceForAccount: (accountId, entries) =>
+        wpsSpreadsheets.replaceForAccount(accountId, entries),
     },
     data: {
       datasets: async () => getServerClient().datasets(),

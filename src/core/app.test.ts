@@ -294,16 +294,19 @@ describe('workbench app', () => {
       'jst-orders',
       'alibaba-orders',
       'store-account-balance',
+      'wps-purchase-registration',
     ])
     expect(app.collection.items().map((i) => [i.tableName, i.tableTitle])).toEqual([
       ['聚水潭订单明细', '聚水潭订单明细'],
       ['阿里巴巴订单明细', '阿里巴巴订单明细'],
       ['店铺账号余额', '店铺账号余额'],
+      ['采购登记明细', '采购登记明细'],
     ])
     expect(app.collection.latestRuns()).toEqual({
       'jst-orders': null,
       'alibaba-orders': null,
       'store-account-balance': null,
+      'wps-purchase-registration': null,
     })
 
     const savedOrders = app.collection.saveBinding('jst-orders', {
@@ -518,4 +521,83 @@ describe('workbench app', () => {
     expect(() => app.collection.cancelBatch(batchId)).not.toThrow()
     expect(app.collection.getBatch(batchId).finishedAt).not.toBeNull()
   })
+  it('manages WPS spreadsheets, forces WPS binding metadata and inspects sheets/headers', async () => {
+    const scripts: string[] = []
+    const app = openApp({
+      ego: { listProfiles: async () => [] },
+      runInspectScript: async (script) => {
+        scripts.push(script)
+        if (script.includes('"sheetName":"采购登记"')) {
+          return { status: 'ok', downloads: [], data: { columns: ['日期', '子订单号'] } }
+        }
+        return { status: 'ok', downloads: [], data: { sheets: ['采购登记', '其他'] } }
+      },
+    } as Partial<AppOptions>)
+    const categories = app.categories.list()
+    const wpsCat = categories.find((c) => c.name === 'WPS')!
+    const storeCat = categories.find((c) => c.name === '店铺账号')!
+    const store = await app.accounts.create({ categoryId: storeCat.id, name: '店铺一号' })
+    const rows = app.wpsSpreadsheets.replaceForAccount('builtin-wps-account', [
+      { storeAccountId: store.id, url: 'https://www.kdocs.cn/l/abc' },
+    ])
+    expect(rows).toHaveLength(1)
+    expect(app.wpsSpreadsheets.list()).toEqual(rows)
+    expect(app.wpsSpreadsheets.list({ accountId: 'builtin-wps-account' })).toEqual(rows)
+
+    const table = {
+      spreadsheetId: rows[0].id,
+      sheetName: '采购登记',
+      headerRow: 1,
+      columns: {
+        date: '日期', subOrderNo: '子订单号', purchaseNo: '采购单号',
+        purchaseAmount: '采购金额', refundAmount: '退款金额',
+      },
+    }
+    const saved = app.collection.saveBinding('wps-purchase-registration', {
+      categoryId: null,
+      accountIds: [],
+      params: { tables: [table] },
+      enabled: true,
+    })
+    expect(saved.categoryId).toBe(wpsCat.id)
+    expect(saved.accountIds).toEqual(['builtin-wps-account'])
+    expect(() =>
+      app.collection.saveBinding('wps-purchase-registration', {
+        categoryId: null,
+        accountIds: [],
+        params: { tables: [{ ...table, spreadsheetId: 'missing' }] },
+        enabled: true,
+      }),
+    ).toThrow(/在线表格绑定不存在/)
+
+    await expect(
+      app.collection.inspectWpsSpreadsheet({ spreadsheetId: rows[0].id }),
+    ).resolves.toEqual({ sheets: ['采购登记', '其他'] })
+    await expect(
+      app.collection.inspectWpsSpreadsheet({ spreadsheetId: rows[0].id, sheetName: '采购登记', headerRow: 2 }),
+    ).resolves.toEqual({ columns: ['日期', '子订单号'] })
+    expect(scripts[0]).toContain('https://www.kdocs.cn/l/abc')
+    expect(scripts[0]).toContain('"profileDirName":"WPS"')
+    expect(scripts[1]).toContain('"sheetName":"采购登记"')
+    expect(scripts[1]).toContain('"headerRow":2')
+  })
+
+  it('maps WPS inspection failures to clear errors', async () => {
+    const app = openApp({
+      ego: { listProfiles: async () => [] },
+      runInspectScript: async () => ({ status: 'login_required', message: '需要登录', downloads: [] }),
+    } as Partial<AppOptions>)
+    const storeCat = app.categories.list().find((c) => c.name === '店铺账号')!
+    const store = await app.accounts.create({ categoryId: storeCat.id, name: '店铺一号' })
+    const rows = app.wpsSpreadsheets.replaceForAccount('builtin-wps-account', [
+      { storeAccountId: store.id, url: 'https://www.kdocs.cn/l/abc' },
+    ])
+    await expect(
+      app.collection.inspectWpsSpreadsheet({ spreadsheetId: rows[0].id }),
+    ).rejects.toThrow(/请先打开 WPS 环境登录/)
+    await expect(
+      app.collection.inspectWpsSpreadsheet({ spreadsheetId: 'missing' }),
+    ).rejects.toThrow(/在线表格绑定不存在/)
+  })
+
 })

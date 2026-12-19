@@ -62,7 +62,12 @@ export const CHANNELS = {
     getBatch: 'wb:collection:getBatch',
     listBatches: 'wb:collection:listBatches',
     retryRun: 'wb:collection:retryRun',
-    cancelBatch: 'wb:collection:cancelBatch'
+    cancelBatch: 'wb:collection:cancelBatch',
+    inspectWpsSpreadsheet: 'wb:collection:inspectWpsSpreadsheet'
+  },
+  wpsSpreadsheets: {
+    list: 'wb:wpsSpreadsheets:list',
+    replaceForAccount: 'wb:wpsSpreadsheets:replaceForAccount'
   },
   data: {
     datasets: 'wb:data:datasets',

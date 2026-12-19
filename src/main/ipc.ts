@@ -103,6 +103,19 @@ export function registerIpc(
   handle(CHANNELS.collection.listBatches, (limit?: number) => app.collection.listBatches(limit))
   handle(CHANNELS.collection.retryRun, (runId: string) => app.collection.retryRun(runId))
   handle(CHANNELS.collection.cancelBatch, (batchId: string) => app.collection.cancelBatch(batchId))
+  handle(
+    CHANNELS.collection.inspectWpsSpreadsheet,
+    (input: Parameters<WorkbenchApp['collection']['inspectWpsSpreadsheet']>[0]) =>
+      app.collection.inspectWpsSpreadsheet(input)
+  )
+  handle(CHANNELS.wpsSpreadsheets.list, (filter?: { accountId?: string }) =>
+    app.wpsSpreadsheets.list(filter)
+  )
+  handle(
+    CHANNELS.wpsSpreadsheets.replaceForAccount,
+    (accountId: string, entries: Parameters<WorkbenchApp['wpsSpreadsheets']['replaceForAccount']>[1]) =>
+      app.wpsSpreadsheets.replaceForAccount(accountId, entries)
+  )
 
   handle(
     CHANNELS.data.queryDataset,

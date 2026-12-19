@@ -36,6 +36,7 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'listBatches',
     'retryRun',
     'cancelBatch',
+    'inspectWpsSpreadsheet',
   ],
   data: [
     'datasets',
@@ -47,6 +48,7 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'saveBillAccountMapping',
     'removeBillAccountMapping',
   ],
+  wpsSpreadsheets: ['list', 'replaceForAccount'],
   statistics: ['items', 'bindings', 'saveBinding', 'run', 'latest'],
   exceptions: ['setDisposition'],
 }
@@ -67,7 +69,7 @@ describe('ipc channels', () => {
 
     const channels = leafChannels()
     expect(new Set(channels).size).toBe(channels.length)
-    expect(channels).toHaveLength(51)
+    expect(channels).toHaveLength(54)
 
     const tree = CHANNELS as unknown as Record<string, Record<string, string>>
     for (const [domain, methods] of Object.entries(tree)) {
@@ -172,7 +174,7 @@ describe('registerIpc', () => {
       name: string
       isBuiltin: boolean
     }[]
-    expect(builtIns.map((c) => c.name)).toEqual(['聚水潭', '店铺账号', '采购支付宝', '阿里巴巴'])
+    expect(builtIns.map((c) => c.name)).toEqual(['聚水潭', '店铺账号', '阿里巴巴', 'WPS'])
     expect(builtIns.every((c) => c.isBuiltin)).toBe(true)
     const category = builtIns.find((c) => c.name === '聚水潭')!
     const secondCategory = builtIns.find((c) => c.name === '店铺账号')!
@@ -231,6 +233,7 @@ describe('registerIpc', () => {
       'jst-orders',
       'alibaba-orders',
       'store-account-balance',
+      'wps-purchase-registration',
     ])
     expect(((await call(CHANNELS.statistics.items)) as { id: string }[]).map((i) => i.id)).toEqual([
       'store-sales-expense',
@@ -240,6 +243,7 @@ describe('registerIpc', () => {
       'jst-orders': null,
       'alibaba-orders': null,
       'store-account-balance': null,
+      'wps-purchase-registration': null,
     })
     await expect(
       call(CHANNELS.collection.runItem, 'jst-orders', { period: '2026-11' }),

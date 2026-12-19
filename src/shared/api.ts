@@ -15,7 +15,8 @@ import type {
   CollectionRun,
   CollectionRunner,
 } from '../core/collection/runner'
-import type { CollectionItemInfo } from '../core/collection/types'
+import type { CollectionItemInfo, WpsSpreadsheetInspectResult } from '../core/collection/types'
+import type { WpsSpreadsheet, WpsSpreadsheetEntry } from '../core/accounts/wpsSpreadsheets'
 import type {
   DatasetDef,
   DatasetQueryInput,
@@ -85,6 +86,15 @@ export interface WorkbenchApi {
     listBatches(limit?: number): Promise<CollectionBatchSummary[]>
     retryRun(runId: string): Promise<{ runId: string }>
     cancelBatch(batchId: string): Promise<void>
+    inspectWpsSpreadsheet(input: {
+      spreadsheetId: string
+      sheetName?: string
+      headerRow?: number
+    }): Promise<WpsSpreadsheetInspectResult>
+  }
+  wpsSpreadsheets: {
+    list(filter?: { accountId?: string }): Promise<WpsSpreadsheet[]>
+    replaceForAccount(accountId: string, entries: WpsSpreadsheetEntry[]): Promise<WpsSpreadsheet[]>
   }
   data: {
     datasets(): Promise<DatasetDef[]>

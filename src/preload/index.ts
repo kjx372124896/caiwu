@@ -69,7 +69,14 @@ const api: WorkbenchApi = {
         ? invoke(CHANNELS.collection.listBatches)
         : invoke(CHANNELS.collection.listBatches, limit),
     retryRun: (runId) => invoke(CHANNELS.collection.retryRun, runId),
-    cancelBatch: (batchId) => invoke(CHANNELS.collection.cancelBatch, batchId)
+    cancelBatch: (batchId) => invoke(CHANNELS.collection.cancelBatch, batchId),
+    inspectWpsSpreadsheet: (input) => invoke(CHANNELS.collection.inspectWpsSpreadsheet, input)
+  },
+  wpsSpreadsheets: {
+    list: (filter) =>
+      filter === undefined ? invoke(CHANNELS.wpsSpreadsheets.list) : invoke(CHANNELS.wpsSpreadsheets.list, filter),
+    replaceForAccount: (accountId, entries) =>
+      invoke(CHANNELS.wpsSpreadsheets.replaceForAccount, accountId, entries)
   },
   data: {
     datasets: () => invoke(CHANNELS.data.datasets),
