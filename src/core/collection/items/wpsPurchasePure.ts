@@ -69,7 +69,7 @@ export function parseWpsDate(value: unknown): string | null {
   return formatYmd(Number(match[1]), Number(match[2]), Number(match[3]))
 }
 
-function cellText(value: unknown): string {
+export function cellText(value: unknown): string {
   if (value === null || value === undefined) return ''
   if (typeof value === 'string') return value.trim()
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)

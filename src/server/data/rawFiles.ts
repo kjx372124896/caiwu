@@ -147,6 +147,7 @@ interface IngestResolvedItem {
   id: string
   tableName: string
   tableTitle: string
+  fixedColumns?: string[]
 }
 
 interface IngestResolvedInput {
