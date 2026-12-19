@@ -1,11 +1,50 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
 import { openDatabase } from './db/database'
 import type { EgoCli, EgoProfile } from './profiles/egoCli'
+import type { ServerApiClient } from '../shared/serverApi'
+
+function fakeServerClient(overrides: Partial<ServerApiClient> = {}): ServerApiClient {
+  return {
+    health: vi.fn().mockResolvedValue({ ok: true, version: 'test' }),
+    login: vi.fn(),
+    logout: vi.fn().mockResolvedValue(undefined),
+    me: vi.fn().mockResolvedValue({ id: 'u1', username: 'admin', displayName: '管理员' }),
+    ingestRawFile: vi.fn().mockImplementation(async (input) => ({
+      rawFile: {
+        id: 'rf-test',
+        path: `raw/${input.period}/${input.itemId}/account-${input.accountId}/${input.fileName}`,
+        sha256: 'sha',
+        source: input.itemId,
+        period: input.period,
+        ownerType: 'account',
+        ownerId: input.accountId,
+        ownerName: input.accountName,
+        batchId: 'batch',
+        isCurrent: true,
+        parseStatus: 'done',
+        importedAt: '2026-11-01T00:00:00.000Z',
+      },
+      parseStatus: 'done',
+      rowCount: 1,
+      parseErrors: [],
+      failure: null,
+      tableName: input.itemId === 'jst-orders' ? '聚水潭订单明细' : '阿里巴巴订单明细',
+      columnCount: 1,
+    })),
+    downloadRawFile: vi.fn(),
+    datasets: vi.fn().mockResolvedValue([]),
+    queryDataset: vi.fn(),
+    listRawFiles: vi.fn().mockResolvedValue([]),
+    hasAccountData: vi.fn().mockResolvedValue(false),
+    computeStatistic: vi.fn(),
+    ...overrides,
+  } as unknown as ServerApiClient
+}
 
 async function fakeRunScript(item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> {
   const file = join(ctx.outDir, 'report.json')
@@ -31,8 +70,17 @@ describe('workbench app', () => {
   type AppOptions = Parameters<typeof createWorkbenchApp>[0]
 
   const openApp = (overrides: Partial<AppOptions> = {}): WorkbenchApp => {
+    mkdirSync(dataDir, { recursive: true })
+    if (!existsSync(join(dataDir, 'config.json'))) {
+      writeFileSync(
+        join(dataDir, 'config.json'),
+        JSON.stringify({ serverUrl: 'http://test-server', profileRoot: defaultRoot }),
+      )
+    }
     const app = createWorkbenchApp({
       dataDir, defaultProfileRoot: defaultRoot,
+      tokenStore: { get: () => 'test-token', set: () => {} },
+      serverClientFactory: () => fakeServerClient(),
       profileBrowser: {
         openProfile: async () => {},
         removeProfile: async (root, dir) => { rmSync(join(root, dir), { recursive: true, force: true }) },

@@ -1,12 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { RawFileIngestor } from '../../shared/serverApi'
 import { type Db, transaction } from '../db/database'
-import { importRawFile, type RawFile } from '../imports/rawFiles'
-import { type CellValue, readSheetRows } from '../imports/sheet'
-import { parseExportFields } from './items/jstExportConfig'
 import type { CollectionRegistry } from './registry'
-import { parseJsonRows, writeCollectionRows } from './tables'
 import type { CollectionItem, ScriptContext, ScriptResult } from './types'
 
 export interface CollectionBinding {
@@ -237,14 +234,14 @@ export function createCollectionRunner(
   db: Db,
   deps: {
     registry: CollectionRegistry
-    rawRoot: string
     tmpRoot: string
+    ingest: RawFileIngestor
     runScript: (item: CollectionItem, ctx: ScriptContext) => Promise<ScriptResult>
     now?: () => Date
     newId?: () => string
   },
 ): CollectionRunner {
-  const { registry, rawRoot, tmpRoot, runScript } = deps
+  const { registry, tmpRoot, ingest, runScript } = deps
   const now = deps.now ?? (() => new Date())
   const newId = deps.newId ?? randomUUID
 
@@ -511,86 +508,36 @@ export function createCollectionRunner(
 
   const ingestDownload = async (
     item: CollectionItem,
-    rawFile: RawFile,
+    download: { path: string; name: string },
     period: string,
-    accountId: string,
+    account: { id: string; name: string },
     params: Record<string, unknown>,
     logLines: string[],
     rowCounts: Record<string, number>,
     parseErrors: { rowNumber?: number; message: string }[],
+    rawFileIds: string[],
   ): Promise<string | null> => {
-    const markFailed = () => {
-      db.prepare("UPDATE raw_files SET parse_status = 'failed' WHERE id = ?").run(rawFile.id)
-    }
-
-    const ext = extname(rawFile.path).toLowerCase()
-    let rows: Record<string, unknown>[]
-    if (ext === '.json') {
-      let text: string
-      try {
-        text = readFileSync(rawFile.path, 'utf8')
-      } catch (err) {
-        markFailed()
-        return `解析失败：无法读取文件：${errorMessage(err)}`
-      }
-
-      let parsed: ReturnType<typeof parseJsonRows>
-      try {
-        parsed = parseJsonRows(text)
-      } catch (err) {
-        markFailed()
-        return `解析失败：${errorMessage(err)}`
-      }
-
-      parseErrors.push(...parsed.errors)
-      for (const error of parsed.errors) {
-        logLines.push(`第 ${error.rowNumber} 行：${error.message}`)
-      }
-      rows = parsed.rows
-    } else if (ext === '.xlsx') {
-      try {
-        const sheetRows: Record<string, CellValue>[] = await readSheetRows(rawFile.path)
-        rows = sheetRows.filter((row) => Object.values(row).some((value) => value !== null))
-      } catch (err) {
-        markFailed()
-        return `解析失败：${errorMessage(err)}`
-      }
-      // 兜底校验：采集项配置了 exportFields 时，导出文件的表头必须覆盖全部配置字段，
-      // 防止把无关导出文件/字段模板不一致的文件静默入库。
-      if (item.paramFields.some((field) => field.key === 'exportFields') && rows.length > 0) {
-        const expectedFields = parseExportFields(
-          typeof params.exportFields === 'string' ? params.exportFields : '',
-        )
-        const headerKeys = Object.keys(rows[0] ?? {})
-        const missing = expectedFields.filter((field) => !headerKeys.includes(field))
-        if (missing.length > 0) {
-          markFailed()
-          return `解析失败：导出文件列与配置的导出字段不一致：缺少 ${missing.join('、')}`
-        }
-      }
-    } else {
-      markFailed()
-      return `解析失败：不支持的文件格式：${ext || '未知'}`
-    }
-
+    let result
     try {
-      const meta = writeCollectionRows(db, {
+      result = await ingest({
         itemId: item.id,
-        tableName: item.tableName,
-        title: item.tableTitle,
-        rawFileId: rawFile.id,
-        accountId,
         period,
-        rows,
-        now: now().toISOString(),
+        accountId: account.id,
+        accountName: account.name,
+        params,
+        filePath: download.path,
+        fileName: download.name,
       })
-      db.prepare("UPDATE raw_files SET parse_status = 'done' WHERE id = ?").run(rawFile.id)
-      rowCounts[item.id] = (rowCounts[item.id] ?? 0) + rows.length
-      logLines.push(`数据表 ${meta.tableName} 写入 ${rows.length} 行（${meta.columns.length} 个字段）`)
     } catch (err) {
-      markFailed()
-      return `解析失败：${errorMessage(err)}`
+      return `入库失败：${errorMessage(err)}`
     }
+    rawFileIds.push(result.rawFile.id)
+    parseErrors.push(...result.parseErrors)
+    if (result.failure) return result.failure
+    rowCounts[item.id] = (rowCounts[item.id] ?? 0) + result.rowCount
+    logLines.push(
+      `数据表 ${result.tableName} 写入 ${result.rowCount} 行（${result.columnCount} 个字段）`,
+    )
     return null
   }
 
@@ -650,34 +597,16 @@ export function createCollectionRunner(
         } else {
           let failure: string | null = null
           for (const download of validated) {
-            let rawFile: RawFile
-            try {
-              rawFile = importRawFile(
-                db,
-                {
-                  sourceFile: download.path,
-                  rawRoot,
-                  source: item.id,
-                  period,
-                  ownerType: 'account',
-                  ownerId: account.id,
-                },
-                { now, newId },
-              )
-            } catch (err) {
-              failure ??= `入库失败：${errorMessage(err)}`
-              continue
-            }
-            rawFileIds.push(rawFile.id)
             const parseFailure = await ingestDownload(
               item,
-              rawFile,
+              download,
               period,
-              account.id,
+              account,
               params,
               logLines,
               rowCounts,
               parseErrors,
+              rawFileIds,
             )
             if (parseFailure) failure ??= parseFailure
           }

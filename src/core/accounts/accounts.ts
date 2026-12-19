@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import type { ProfileBrowser } from '../profiles/profileBrowser'
 import { type Db, transaction } from '../db/database'
-import { createProfileDir, profileDirName, removeProfileDir } from '../profiles/dirs'
+import { createProfileDir, MAX_PROFILE_DIR_NAME_LENGTH, profileDirName, removeProfileDir } from '../profiles/dirs'
 import { EgoCliError, type EgoCli } from '../profiles/egoCli'
 
 export type LoginStatus = 'pending_login' | 'ready' | 'expired'
@@ -10,6 +13,7 @@ export interface Account {
   categoryId: string
   name: string
   profileDirName: string
+  defaultLoginUrl: string
   loginStatus: LoginStatus
   note: string
   createdAt: string
@@ -18,20 +22,26 @@ export interface Account {
   links: Record<string, string[]>
 }
 
+export type CreateAccountInput = (
+  | { categoryId: string; categoryName?: never }
+  | { categoryName: string; categoryId?: never }
+) & {
+  name: string
+  fields?: Record<string, string>
+  links?: Record<string, string[]>
+}
+
 export interface AccountService {
   list(filter?: { categoryId?: string }): Account[]
   get(id: string): Account
-  create(input: {
-    categoryId: string
-    name: string
-    fields?: Record<string, string>
-    links?: Record<string, string[]>
-  }): Promise<Account>
+  create(input: CreateAccountInput): Promise<Account>
   rename(id: string, name: string): void
+  setDefaultLoginUrl(id: string, url: string): void
   updateFields(id: string, fields: Record<string, string>): void
   setLinks(accountId: string, relationId: string, toAccountIds: string[]): void
   refreshLoginStatus(id: string): Promise<LoginStatus>
-  remove(id: string): void
+  openEnv(id: string): Promise<void>
+  remove(id: string): Promise<void>
 }
 
 interface AccountRow {
@@ -39,6 +49,7 @@ interface AccountRow {
   category_id: string
   name: string
   profile_dir_name: string
+  default_login_url: string
   login_status: string
   note: string
   created_at: string
@@ -74,7 +85,8 @@ interface AccountRefRow {
 
 const ACCOUNT_COLUMNS =
   'a.id AS id, a.category_id AS category_id, a.name AS name, a.profile_dir_name AS profile_dir_name, ' +
-  'a.login_status AS login_status, a.note AS note, a.created_at AS created_at, a.updated_at AS updated_at'
+  'a.default_login_url AS default_login_url, a.login_status AS login_status, ' +
+  'a.note AS note, a.created_at AS created_at, a.updated_at AS updated_at'
 
 const ACCOUNT_SELECT = `
 SELECT ${ACCOUNT_COLUMNS}
@@ -88,6 +100,7 @@ function mapAccount(row: AccountRow): Omit<Account, 'fields' | 'links'> {
     categoryId: row.category_id,
     name: row.name,
     profileDirName: row.profile_dir_name,
+    defaultLoginUrl: row.default_login_url ?? '',
     loginStatus: row.login_status as LoginStatus,
     note: row.note ?? '',
     createdAt: row.created_at,
@@ -100,6 +113,8 @@ export function createAccountService(
   deps: {
     profileRoot: () => string
     ego: EgoCli
+    profileBrowser: ProfileBrowser
+    hasCollectedData?: (accountId: string) => Promise<boolean>
     now?: () => Date
     newId?: () => string
   },
@@ -258,25 +273,34 @@ export function createAccountService(
     }
   }
 
-  async function create(input: {
-    categoryId: string
-    name: string
-    fields?: Record<string, string>
-    links?: Record<string, string[]>
-  }): Promise<Account> {
+  async function create(input: CreateAccountInput): Promise<Account> {
     const name = input.name.trim()
     if (!name) throw new Error('账号名称不能为空')
-    const category = db
-      .prepare('SELECT id, profile_prefix FROM account_categories WHERE id = ?')
-      .get(input.categoryId) as unknown as { id: string; profile_prefix: string } | undefined
-    if (!category) throw new Error(`分类不存在：${input.categoryId}`)
+    const categoryName = input.categoryName?.trim()
+    if (input.categoryName !== undefined && !categoryName) throw new Error('分类名称不能为空')
+    const existingCategory = (categoryName !== undefined
+      ? db.prepare('SELECT id, name, profile_prefix FROM account_categories WHERE name = ?').get(categoryName)
+      : db.prepare('SELECT id, name, profile_prefix FROM account_categories WHERE id = ?').get(input.categoryId!)
+    ) as unknown as { id: string; name: string; profile_prefix: string } | undefined
+    if (!existingCategory && categoryName === undefined) throw new Error(`分类不存在：${input.categoryId}`)
+    const category = existingCategory ?? { id: randomUUID(), name: categoryName!, profile_prefix: 'acct' }
     const fieldValues = cleanFields(category.id, input.fields ?? {})
     const links = input.links ?? {}
     validateLinks(category.id, links)
 
     const id = newId()
-    const dir = profileDirName(category.profile_prefix, name, id)
+    const baseDir = profileDirName(category.name, name)
     const root = deps.profileRoot()
+    const takenDirs = new Set(
+      (db.prepare('SELECT profile_dir_name AS name FROM accounts').all() as unknown as { name: string }[])
+        .map((row) => row.name.toLowerCase()),
+    )
+    let dir = baseDir
+    for (let index = 2; takenDirs.has(dir.toLowerCase()) || existsSync(join(root, dir)); index++) {
+      const suffix = ` (${index})`
+      const prefix = baseDir.slice(0, MAX_PROFILE_DIR_NAME_LENGTH - suffix.length).replace(/[ .]+$/g, '')
+      dir = `${prefix}${suffix}`
+    }
     // Throws (e.g. directory already exists) before anything is written to the database;
     // a pre-existing directory must never be cleaned up.
     createProfileDir(root, dir)
@@ -284,6 +308,13 @@ export function createAccountService(
 
     try {
       transaction(db, () => {
+        if (!existingCategory) {
+          // Keep automatic category creation and account insertion in the same transaction.
+          db.prepare(
+            `INSERT INTO account_categories (id, name, profile_prefix, sort_order, created_at, updated_at)
+             SELECT ?, ?, ?, COALESCE(MAX(sort_order), 0) + 1, ?, ? FROM account_categories`,
+          ).run(category.id, categoryName!, category.profile_prefix, created, created)
+        }
         db.prepare(
           `INSERT INTO accounts (id, category_id, name, profile_dir_name, login_status, note, created_at, updated_at)
            VALUES (?, ?, ?, ?, 'pending_login', '', ?, ?)`,
@@ -295,7 +326,10 @@ export function createAccountService(
         insertLinks(id, links)
       })
 
-      // Best-effort login status probe: EgoCliError means the account is simply not logged in yet.
+      // Initialize this profile inside the existing shared EGO User Data root.
+      await deps.profileBrowser.openProfile(root, dir, { displayName: `${category.name}${name}` })
+
+      // Registration is separate from website login; this is only a readiness probe.
       try {
         const profiles = await deps.ego.listProfiles()
         if (Array.isArray(profiles) && profiles.some((p) => p.id === dir)) {
@@ -309,12 +343,19 @@ export function createAccountService(
     } catch (err) {
       // Best-effort cleanup of both sides so no half-created account remains.
       try {
-        removeProfileDir(root, dir)
+        // Never remove browser-written data from a profile that may already be open.
+        if (readdirSync(join(root, dir)).length === 0) removeProfileDir(root, dir)
       } catch {
         // Keep the original error.
       }
       try {
         deleteAccountRows(id)
+        if (!existingCategory) {
+          db.prepare(
+            `DELETE FROM account_categories WHERE id = ?
+             AND NOT EXISTS (SELECT 1 FROM accounts WHERE category_id = ?)`,
+          ).run(category.id, category.id)
+        }
       } catch {
         // Keep the original error.
       }
@@ -328,6 +369,28 @@ export function createAccountService(
     requireAccount(id)
     db.prepare('UPDATE accounts SET name = ?, updated_at = ? WHERE id = ?').run(
       name,
+      now().toISOString(),
+      id,
+    )
+  }
+
+  const cleanDefaultLoginUrl = (raw: string): string => {
+    const url = raw.trim()
+    if (!url) return ''
+    try {
+      const parsed = new URL(url)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return url
+    } catch {
+      // Report the same validation error for malformed and unsupported URLs.
+    }
+    throw new Error('默认登录页必须是 http:// 或 https:// 开头的有效网址')
+  }
+
+  const setDefaultLoginUrl = (id: string, rawUrl: string): void => {
+    const defaultLoginUrl = cleanDefaultLoginUrl(rawUrl)
+    requireAccount(id)
+    db.prepare('UPDATE accounts SET default_login_url = ?, updated_at = ? WHERE id = ?').run(
+      defaultLoginUrl,
       now().toISOString(),
       id,
     )
@@ -377,19 +440,19 @@ export function createAccountService(
     return status
   }
 
-  const remove = (id: string): void => {
+  const openEnv = async (id: string): Promise<void> => {
     const account = requireAccount(id)
+    if (account.default_login_url) {
+      await deps.profileBrowser.openProfile(deps.profileRoot(), account.profile_dir_name, {
+        startUrl: account.default_login_url,
+      })
+      return
+    }
+    await deps.profileBrowser.openProfile(deps.profileRoot(), account.profile_dir_name)
+  }
 
-    const linked = db
-      .prepare(
-        `SELECT a.name AS name
-         FROM account_links l
-         JOIN accounts a ON a.id = l.from_account_id
-         WHERE l.to_account_id = ? AND l.from_account_id <> ?
-         LIMIT 1`,
-      )
-      .get(id, id) as unknown as { name: string } | undefined
-    if (linked) throw new Error(`账号仍被其他账号关联：${linked.name}`)
+  const remove = async (id: string): Promise<void> => {
+    const account = requireAccount(id)
 
     const bindings = db
       .prepare('SELECT item_id, account_ids_json FROM collection_bindings')
@@ -405,12 +468,11 @@ export function createAccountService(
     }
     if (boundItems.length > 0) throw new Error(`账号仍被采集项勾选：${boundItems.join('、')}`)
 
-    const raw = db.prepare('SELECT COUNT(*) AS n FROM raw_files WHERE owner_id = ?').get(id) as unknown as {
-      n: number
+    if (deps.hasCollectedData && (await deps.hasCollectedData(id))) {
+      throw new Error('账号已有采集数据，不能删除')
     }
-    if (Number(raw.n) > 0) throw new Error('账号已有采集数据，不能删除')
 
-    removeProfileDir(deps.profileRoot(), account.profile_dir_name)
+    await deps.profileBrowser.removeProfile(deps.profileRoot(), account.profile_dir_name)
     transaction(db, () => {
       deleteAccountRows(id)
     })
@@ -421,9 +483,11 @@ export function createAccountService(
     get,
     create,
     rename,
+    setDefaultLoginUrl,
     updateFields,
     setLinks,
     refreshLoginStatus,
+    openEnv,
     remove,
   }
 }

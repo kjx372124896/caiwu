@@ -280,8 +280,12 @@ export function createWorkbenchApp(options: {
 
   const categories = createCategoryService(db, { now, newId })
   const accounts = createAccountService(db, {
-    profileRoot: getProfileRoot, ego, now, newId,
+    profileRoot: getProfileRoot,
+    ego,
+    now,
+    newId,
     profileBrowser: options.profileBrowser ?? createProfileBrowser(),
+    hasCollectedData: (accountId) => getServerClient().hasAccountData(accountId),
   })
 
   const collectionRegistry = createCollectionRegistry()
@@ -295,8 +299,8 @@ export function createWorkbenchApp(options: {
 
   const collectionRunner = createCollectionRunner(db, {
     registry: collectionRegistry,
-    rawRoot: join(dataDir, 'raw'),
     tmpRoot: join(dataDir, 'tmp', 'collect'),
+    ingest: (input) => getServerClient().ingestRawFile(input),
     runScript: options.runScript ?? defaultRunScript,
     now,
     newId,

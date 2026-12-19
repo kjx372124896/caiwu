@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Db, migrate, openDatabase } from '../db/database'
 import { EgoCliError, type EgoCli, type EgoProfile } from '../profiles/egoCli'
 import { createCategoryService, type CategoryService } from './categories'
@@ -34,7 +34,11 @@ interface Harness {
   ego: EgoState
   nowIso(): string
   advance(ms?: number): void
-  makeService(overrides?: { db?: Db; ego?: EgoCli; newId?: () => string }): AccountService
+  makeService(overrides?: { db?: Db; ego?: EgoCli; newId?: () => string; hasCollectedData?: (id: string) => Promise<boolean> }): AccountService
+}
+
+const removeTestProfile = async (root: string, dir: string): Promise<void> => {
+  rmSync(join(root, dir), { recursive: true, force: true })
 }
 
 const roots: string[] = []
@@ -74,8 +78,10 @@ function setup(): Harness {
     createAccountService(overrides.db ?? db, {
       profileRoot: () => root,
       ego: overrides.ego ?? egoImpl,
+      profileBrowser: { openProfile: async () => {}, removeProfile: removeTestProfile },
       now: () => clock,
       newId: overrides.newId ?? defaultNewId,
+      hasCollectedData: overrides.hasCollectedData,
     })
 
   return {
@@ -134,24 +140,196 @@ async function linkFixture(h: Harness) {
 }
 
 describe('account service – create', () => {
-  it('creates the row and profile directory, falling back to the acct slug for non-ASCII names', async () => {
+  it('initializes a real profile in the shared EGO root before reporting creation success', async () => {
+    const h = setup()
+    const openProfile = vi.fn().mockResolvedValue(undefined)
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile, removeProfile: removeTestProfile },
+    })
+    const account = await svc.create({ categoryName: '店铺', name: '一号' })
+    expect(openProfile).toHaveBeenCalledWith(h.root, account.profileDirName, { displayName: '店铺一号' })
+    expect(account.profileDirName).toBe('店铺一号')
+  })
+
+  it('uses the stored category name when creating profiles via categoryId', async () => {
+    const h = setup()
+    const category = h.categories.create({ name: '聚水潭', profilePrefix: 'jst' })
+    const openProfile = vi.fn().mockResolvedValue(undefined)
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile, removeProfile: removeTestProfile },
+    })
+    const account = await svc.create({ categoryId: category.id, name: ' hongjiangchi ' })
+    expect(openProfile).toHaveBeenCalledWith(h.root, account.profileDirName, { displayName: '聚水潭hongjiangchi' })
+  })
+
+  it('rejects account creation when EGO cannot initialize the profile', async () => {
+    const h = setup()
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile: async () => { throw new Error('EGO profile 初始化失败') }, removeProfile: removeTestProfile },
+    })
+    await expect(svc.create({ categoryName: '店铺', name: '一号' })).rejects.toThrow('EGO profile 初始化失败')
+    expect(h.svc.list()).toEqual([])
+    expect(h.categories.list()).toEqual([])
+  })
+
+  it('preserves browser-written profile data when initialization reports an error', async () => {
+    const h = setup()
+    let createdDir = ''
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { removeProfile: removeTestProfile, openProfile: async (root, dir) => {
+        createdDir = dir
+        writeFileSync(join(root, dir, 'Preferences'), '{}')
+        throw new Error('profile 登记失败')
+      } },
+    })
+    await expect(svc.create({ categoryName: '店铺', name: '一号' })).rejects.toThrow('profile 登记失败')
+    expect(existsSync(join(h.root, createdDir, 'Preferences'))).toBe(true)
+    expect(h.svc.list()).toEqual([])
+  })
+
+  it('opens and initializes legacy empty profile directories through the browser', async () => {
+    const h = setup()
+    const account = await h.svc.create({ categoryName: '店铺', name: '一号' })
+    const openProfile = vi.fn().mockResolvedValue(undefined)
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile, removeProfile: removeTestProfile },
+    })
+    await svc.openEnv(account.id)
+    expect(openProfile).toHaveBeenCalledWith(h.root, account.profileDirName)
+    await expect(svc.openEnv('missing')).rejects.toThrow('账号不存在')
+    expect(openProfile).toHaveBeenCalledTimes(1)
+  })
+
+  it('creates an account from a typed category name and reuses it for subsequent accounts', async () => {
+    const h = setup()
+    const first = await h.svc.create({ categoryName: '  聚水潭  ', name: '一号' })
+    const second = await h.svc.create({ categoryName: '聚水潭', name: '二号' })
+    expect(h.categories.list()).toEqual([
+      expect.objectContaining({ id: first.categoryId, name: '聚水潭', profilePrefix: 'acct' }),
+    ])
+    expect(second.categoryId).toBe(first.categoryId)
+    expect(existsSync(join(h.root, first.profileDirName))).toBe(true)
+  })
+
+  it('reuses an existing category name for the directory instead of its legacy profile prefix', async () => {
+    const h = setup()
+    const category = h.categories.create({ name: '聚水潭', profilePrefix: 'jst' })
+    const account = await h.svc.create({ categoryName: ' 聚水潭 ', name: '一号' })
+    expect(account.categoryId).toBe(category.id)
+    expect(account.profileDirName).toBe('聚水潭一号')
+    expect(h.categories.list()).toHaveLength(1)
+  })
+
+  it('uses 分类+名称 as both the directory and display name, adding a suffix only for duplicates', async () => {
+    const h = setup()
+    const openProfile = vi.fn().mockResolvedValue(undefined)
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile, removeProfile: removeTestProfile },
+    })
+    const first = await svc.create({ categoryName: '聚水潭', name: '一号' })
+    const second = await svc.create({ categoryName: '聚水潭', name: '一号' })
+    expect(first.profileDirName).toBe('聚水潭一号')
+    expect(second.profileDirName).toBe('聚水潭一号 (2)')
+    expect(existsSync(join(h.root, first.profileDirName))).toBe(true)
+    expect(existsSync(join(h.root, second.profileDirName))).toBe(true)
+    expect(openProfile).toHaveBeenCalledWith(h.root, '聚水潭一号', { displayName: '聚水潭一号' })
+    expect(openProfile).toHaveBeenCalledWith(h.root, '聚水潭一号 (2)', { displayName: '聚水潭一号' })
+  })
+
+  it('does not overwrite an existing unregistered folder when choosing a directory name', async () => {
+    const h = setup()
+    const existing = join(h.root, '店铺A Shop')
+    mkdirSync(existing)
+    writeFileSync(join(existing, 'keep.txt'), 'keep')
+    const account = await h.svc.create({ categoryName: '店铺', name: 'A Shop' })
+    expect(account.profileDirName).toBe('店铺A Shop (2)')
+    expect(existsSync(join(existing, 'keep.txt'))).toBe(true)
+    expect(existsSync(join(h.root, account.profileDirName))).toBe(true)
+  })
+
+  it('rejects names Windows cannot use in a directory before creating a category or folder', async () => {
+    const h = setup()
+    await expect(h.svc.create({ categoryName: '新分类', name: 'A/B' })).rejects.toThrow('Invalid profile directory name')
+    expect(h.categories.list()).toEqual([])
+    expect(h.svc.list()).toEqual([])
+    expect(readdirSync(h.root)).toEqual([])
+  })
+
+  it('rejects a blank typed category without creating an account or directory', async () => {
+    const h = setup()
+    await expect(h.svc.create({ categoryName: '  ', name: '一号' })).rejects.toThrow('分类名称不能为空')
+    expect(h.categories.list()).toEqual([])
+    expect(h.svc.list()).toEqual([])
+    expect(readdirSync(h.root)).toEqual([])
+  })
+
+  it('does not leave a new category behind when profile creation fails', async () => {
+    const h = setup()
+    const svc = createAccountService(h.db, {
+      profileRoot: () => join(h.root, 'missing'),
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile: async () => {}, removeProfile: removeTestProfile },
+    })
+    // A file used as the root prevents profile directory creation.
+    writeFileSync(join(h.root, 'missing'), 'file')
+    await expect(svc.create({ categoryName: '新分类', name: '一号' })).rejects.toThrow()
+    expect(h.categories.list()).toEqual([])
+    expect(h.svc.list()).toEqual([])
+  })
+
+  it('cleans up an automatically created category if the account creation probe fails unexpectedly', async () => {
+    const h = setup()
+    h.ego.error = new Error('unexpected probe failure')
+    await expect(h.svc.create({ categoryName: '新分类', name: '一号' })).rejects.toThrow('unexpected probe failure')
+    expect(h.categories.list()).toEqual([])
+    expect(h.svc.list()).toEqual([])
+    expect(readdirSync(h.root)).toEqual([])
+  })
+
+  it('preserves a new category if another account reused it while the first probe was pending', async () => {
+    const h = setup()
+    let failProbe!: (err: Error) => void
+    const svc = h.makeService({ ego: { listProfiles: () => new Promise((_, reject) => { failProbe = reject }) } })
+    const first = svc.create({ categoryName: '新分类', name: '一号' })
+    const second = await h.svc.create({ categoryName: '新分类', name: '二号' })
+    failProbe(new Error('probe failed'))
+    await expect(first).rejects.toThrow('probe failed')
+    expect(h.categories.list()).toHaveLength(1)
+    expect(h.svc.list()).toEqual([second])
+    expect(existsSync(join(h.root, second.profileDirName))).toBe(true)
+  })
+
+  it('creates the row and profile directory using category and account name and keeps legacy fields', async () => {
     const h = setup()
     const jst = h.categories.create({ name: '聚水潭', profilePrefix: 'jst' })
     const phone = h.categories.fields.create(jst.id, { key: 'phone', label: '手机号' })
     const memo = h.categories.fields.create(jst.id, { key: 'memo', label: '备注' })
-    h.ego.profiles = [{ id: 'jst-acct-a1b2c3', name: '聚水潭一号', isDefault: false }]
+    h.ego.profiles = [{ id: '聚水潭一号', name: '聚水潭一号', isDefault: false }]
 
     const acc = await h.svc.create({
       categoryId: jst.id,
-      name: '  聚水潭一号  ',
+      name: '  一号  ',
       fields: { phone: ' 13800000000 ', memo: '   ' },
     })
 
     expect(acc).toEqual({
       id: IDS[0],
       categoryId: jst.id,
-      name: '聚水潭一号',
-      profileDirName: 'jst-acct-a1b2c3',
+      name: '一号',
+      profileDirName: '聚水潭一号',
+      defaultLoginUrl: '',
       loginStatus: 'ready',
       note: '',
       createdAt: T0,
@@ -159,7 +337,7 @@ describe('account service – create', () => {
       fields: { phone: '13800000000' },
       links: {},
     })
-    expect(existsSync(join(h.root, 'jst-acct-a1b2c3'))).toBe(true)
+    expect(existsSync(join(h.root, '聚水潭一号'))).toBe(true)
     expect(h.svc.get(IDS[0])).toEqual(acc)
 
     const row = h.db
@@ -175,7 +353,7 @@ describe('account service – create', () => {
     }
     expect(row).toEqual({
       category_id: jst.id,
-      profile_dir_name: 'jst-acct-a1b2c3',
+      profile_dir_name: '聚水潭一号',
       login_status: 'ready',
       created_at: T0,
       updated_at: T0,
@@ -202,7 +380,7 @@ describe('account service – create', () => {
     ).toBe(0)
   })
 
-  it('builds the directory from the category prefix and the name slug', async () => {
+  it('builds the directory directly from the category and account name', async () => {
     const h = setup()
     const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
     h.categories.fields.create(store.id, { key: 'shop_name', label: '店铺名' })
@@ -213,8 +391,8 @@ describe('account service – create', () => {
       fields: { shop_name: '淘宝一号店' },
     })
 
-    expect(acc.profileDirName).toBe('store-shop-one-a1b2c3')
-    expect(existsSync(join(h.root, 'store-shop-one-a1b2c3'))).toBe(true)
+    expect(acc.profileDirName).toBe('店铺Shop One')
+    expect(existsSync(join(h.root, '店铺Shop One'))).toBe(true)
     expect(acc.loginStatus).toBe('pending_login')
     expect(acc.fields).toEqual({ shop_name: '淘宝一号店' })
     expect(acc.links).toEqual({})
@@ -225,12 +403,12 @@ describe('account service – create', () => {
     const h = setup()
     const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
     // A different profile whose *name* matches must not count; only the profile id is compared.
-    h.ego.profiles = [{ id: 'other-id', name: 'store-a-shop-a1b2c3', isDefault: true }]
+    h.ego.profiles = [{ id: 'other-id', name: '店铺A Shop', isDefault: true }]
 
     const acc = await h.svc.create({ categoryId: store.id, name: 'A Shop' })
 
     expect(acc.loginStatus).toBe('pending_login')
-    expect(acc.profileDirName).toBe('store-a-shop-a1b2c3')
+    expect(acc.profileDirName).toBe('店铺A Shop')
     expect(existsSync(join(h.root, acc.profileDirName))).toBe(true)
   })
 
@@ -262,7 +440,7 @@ describe('account service – create', () => {
     ).rejects.toThrow('unexpected ego failure')
 
     const shopId = IDS[1]
-    expect(existsSync(join(h.root, 'store-a-shop-b2c3d4'))).toBe(false)
+    expect(existsSync(join(h.root, '店铺A Shop'))).toBe(false)
     expect(readdirSync(h.root)).toEqual([ali.profileDirName])
     expect(h.svc.list().map((a) => a.id)).toEqual([ali.id])
     expect(count(h.db, 'SELECT COUNT(*) AS n FROM accounts WHERE id = ?', shopId)).toBe(0)
@@ -278,7 +456,7 @@ describe('account service – create', () => {
     const h = setup()
     const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
     h.categories.fields.create(store.id, { key: 'shop_name', label: '店铺名' })
-    h.ego.profiles = [{ id: 'store-a-shop-a1b2c3', name: 'A Shop', isDefault: false }]
+    h.ego.profiles = [{ id: '店铺A Shop', name: 'A Shop', isDefault: false }]
 
     const failingDb = new Proxy(h.db, {
       get(target, prop) {
@@ -298,7 +476,7 @@ describe('account service – create', () => {
       svc.create({ categoryId: store.id, name: 'A Shop', fields: { shop_name: 'A 店' } }),
     ).rejects.toThrow('db write failed')
 
-    expect(existsSync(join(h.root, 'store-a-shop-a1b2c3'))).toBe(false)
+    expect(existsSync(join(h.root, '店铺A Shop'))).toBe(false)
     expect(readdirSync(h.root)).toEqual([])
     expect(count(h.db, 'SELECT COUNT(*) AS n FROM accounts')).toBe(0)
     expect(count(h.db, 'SELECT COUNT(*) AS n FROM account_field_values')).toBe(0)
@@ -324,6 +502,57 @@ describe('account service – create', () => {
     expect(readdirSync(h.root)).toEqual([])
     expect(h.svc.list()).toEqual([])
     expect(h.ego.calls).toBe(0)
+  })
+})
+
+describe('account service – default login page', () => {
+  it('stores a trimmed HTTP(S) default login page and allows clearing it', async () => {
+    const h = setup()
+    const account = await h.svc.create({ categoryName: '聚水潭', name: '一号' })
+    expect(account.defaultLoginUrl).toBe('')
+    h.advance()
+    h.svc.setDefaultLoginUrl(account.id, '  https://myseller.taobao.com/home.htm  ')
+    expect(h.svc.get(account.id)).toMatchObject({
+      defaultLoginUrl: 'https://myseller.taobao.com/home.htm',
+      updatedAt: h.nowIso(),
+    })
+    expect(h.svc.list()[0].defaultLoginUrl).toBe('https://myseller.taobao.com/home.htm')
+    h.advance()
+    h.svc.setDefaultLoginUrl(account.id, '   ')
+    expect(h.svc.get(account.id)).toMatchObject({ defaultLoginUrl: '', updatedAt: h.nowIso() })
+  })
+
+  it('rejects invalid or non-HTTP(S) login pages without changing the stored value', async () => {
+    const h = setup()
+    const account = await h.svc.create({ categoryName: '聚水潭', name: '一号' })
+    h.svc.setDefaultLoginUrl(account.id, 'http://127.0.0.1:8080/login')
+    const before = h.svc.get(account.id)
+    for (const bad of ['javascript:alert(1)', 'file:///C:/secret.txt', 'ftp://example.com', 'not a url', 'https://']) {
+      expect(() => h.svc.setDefaultLoginUrl(account.id, bad)).toThrow('默认登录页必须是 http:// 或 https://')
+    }
+    expect(h.svc.get(account.id)).toEqual(before)
+    expect(() => h.svc.setDefaultLoginUrl('missing', 'https://example.com')).toThrow('账号不存在')
+  })
+
+  it('opens the stored login page when opening the environment, or a blank page when unset', async () => {
+    const h = setup()
+    const openProfile = vi.fn().mockResolvedValue(undefined)
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile, removeProfile: removeTestProfile },
+    })
+    const account = await svc.create({ categoryName: '聚水潭', name: '一号' })
+    openProfile.mockClear()
+    await svc.openEnv(account.id)
+    expect(openProfile).toHaveBeenLastCalledWith(h.root, account.profileDirName)
+    const url = 'https://myseller.taobao.com/home.htm'
+    svc.setDefaultLoginUrl(account.id, url)
+    await svc.openEnv(account.id)
+    expect(openProfile).toHaveBeenLastCalledWith(h.root, account.profileDirName, { startUrl: url })
+    svc.setDefaultLoginUrl(account.id, '')
+    await svc.openEnv(account.id)
+    expect(openProfile).toHaveBeenLastCalledWith(h.root, account.profileDirName)
   })
 })
 
@@ -439,11 +668,11 @@ describe('account service – links', () => {
     expect(message).toMatch(/已被/)
     expect(message).toMatch(/Shop A/)
     expect(h.svc.list().map((a) => a.id)).toEqual([shopA.id, ali1.id, ali2.id])
-    expect(readdirSync(h.root)).toEqual([
+    expect([...readdirSync(h.root)].sort()).toEqual([
       ali1.profileDirName,
       ali2.profileDirName,
       shopA.profileDirName,
-    ])
+    ].sort())
 
     // A free target is allowed, and the same target may be used under a different relation.
     const shopB = await h.svc.create({
@@ -704,7 +933,7 @@ describe('account service – refreshLoginStatus', () => {
   it('sets pending_login when the profile is absent (including previously expired accounts)', async () => {
     const h = setup()
     const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
-    h.ego.profiles = [{ id: 'store-shop-a-a1b2c3', name: 'Shop A', isDefault: false }]
+    h.ego.profiles = [{ id: '店铺Shop A', name: 'Shop A', isDefault: false }]
     const acc = await h.svc.create({ categoryId: store.id, name: 'Shop A' })
     expect(acc.loginStatus).toBe('ready')
     h.db.prepare("UPDATE accounts SET login_status = 'expired' WHERE id = ?").run(acc.id)
@@ -734,20 +963,60 @@ describe('account service – refreshLoginStatus', () => {
 })
 
 describe('account service – remove', () => {
-  it('refuses to remove an account still linked as a target by another account', async () => {
+  it('waits for EGO native profile removal before deleting the account record', async () => {
+    const h = setup()
+    const account = await h.svc.create({ categoryName: '店铺', name: '一号' })
+    let complete!: () => void
+    const removeProfile = vi.fn(() => new Promise<void>((resolve) => { complete = resolve }))
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile: async () => {}, removeProfile },
+    })
+    const deleting = svc.remove(account.id)
+    expect(removeProfile).toHaveBeenCalledWith(h.root, account.profileDirName)
+    expect(h.svc.get(account.id).id).toBe(account.id)
+    complete()
+    await deleting
+    expect(() => h.svc.get(account.id)).toThrow('账号不存在')
+  })
+
+  it('keeps the account record and legacy links if native profile removal fails', async () => {
+    const h = setup()
+    const f = await linkFixture(h)
+    const account = await h.svc.create({ categoryId: f.alipay.id, name: '一号' })
+    const shop = await h.svc.create({ categoryId: f.shop.id, name: '店铺', links: { [f.rMany.id]: [account.id] } })
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: {
+        openProfile: async () => {},
+        removeProfile: async () => { throw new Error('EGO profile 删除失败') },
+      },
+    })
+    await expect(svc.remove(account.id)).rejects.toThrow('EGO profile 删除失败')
+    expect(h.svc.get(account.id)).toEqual(account)
+    expect(h.svc.get(shop.id).links).toEqual({ [f.rMany.id]: [account.id] })
+    expect(existsSync(join(h.root, account.profileDirName))).toBe(true)
+  })
+
+  it('removes legacy incoming links when deleting an account, preserving other accounts and links', async () => {
     const h = setup()
     const f = await linkFixture(h)
     const ali = await h.svc.create({ categoryId: f.alipay.id, name: 'Ali 1' })
+    const other = await h.svc.create({ categoryId: f.alipay.id, name: 'Ali 2' })
     const shop = await h.svc.create({
       categoryId: f.shop.id,
       name: 'Shop A',
-      links: { [f.rMany.id]: [ali.id] },
+      links: { [f.rMany.id]: [ali.id, other.id] },
     })
 
-    expect(() => h.svc.remove(ali.id)).toThrow(/仍被其他账号关联/)
-    expect(existsSync(join(h.root, ali.profileDirName))).toBe(true)
-    expect(h.svc.get(ali.id).id).toBe(ali.id)
-    expect(h.svc.get(shop.id).links).toEqual({ [f.rMany.id]: [ali.id] })
+    await h.svc.remove(ali.id)
+    expect(existsSync(join(h.root, ali.profileDirName))).toBe(false)
+    expect(() => h.svc.get(ali.id)).toThrow(/账号不存在/)
+    expect(h.svc.get(shop.id).links).toEqual({ [f.rMany.id]: [other.id] })
+    expect(h.svc.get(other.id)).toEqual(other)
+    expect(existsSync(join(h.root, shop.profileDirName))).toBe(true)
   })
 
   it('refuses to remove an account checked by a collection binding', async () => {
@@ -760,7 +1029,7 @@ describe('account service – remove', () => {
       )
       .run('jst-orders', store.id, JSON.stringify(['other', acc.id]), T0)
 
-    expect(() => h.svc.remove(acc.id)).toThrow(/仍被采集项勾选/)
+    await expect(h.svc.remove(acc.id)).rejects.toThrow(/仍被采集项勾选/)
     expect(existsSync(join(h.root, acc.profileDirName))).toBe(true)
 
     // Bindings that do not include the account (or malformed JSON) do not block removal.
@@ -770,27 +1039,23 @@ describe('account service – remove', () => {
     h.db
       .prepare('UPDATE collection_bindings SET account_ids_json = ? WHERE item_id = ?')
       .run('not-json', 'jst-orders')
-    expect(() => h.svc.remove(acc.id)).not.toThrow()
+    await expect(h.svc.remove(acc.id)).resolves.toBeUndefined()
   })
 
-  it('refuses to remove an account that owns raw files', async () => {
+  it('refuses to remove an account that owns collected data on the server', async () => {
     const h = setup()
     const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
     const acc = await h.svc.create({ categoryId: store.id, name: 'Shop A' })
-    h.db
-      .prepare(
-        `INSERT INTO raw_files (id, path, sha256, source, period, owner_type, owner_id, batch_id, imported_at)
-         VALUES ('rf-1', 'C:/tmp/a.xlsx', 'abc', 'jst-orders', '2026-01', 'account', ?, 'batch-1', ?)`,
-      )
-      .run(acc.id, T0)
+    const check = vi.fn(async (id: string) => id === acc.id)
+    const svcWithCheck = h.makeService({ hasCollectedData: check })
 
-    expect(() => h.svc.remove(acc.id)).toThrow(/已有采集数据/)
-    expect(h.svc.get(acc.id).id).toBe(acc.id)
+    await expect(svcWithCheck.remove(acc.id)).rejects.toThrow('账号已有采集数据，不能删除')
+    expect(svcWithCheck.get(acc.id).id).toBe(acc.id)
     expect(existsSync(join(h.root, acc.profileDirName))).toBe(true)
+    expect(check).toHaveBeenCalledWith(acc.id)
 
-    // Raw files owned by someone else do not block.
     const other = await h.svc.create({ categoryId: store.id, name: 'Shop B' })
-    expect(() => h.svc.remove(other.id)).not.toThrow()
+    await expect(svcWithCheck.remove(other.id)).resolves.toBeUndefined()
   })
 
   it('removes the directory, field values and links owned by the account, leaving other data intact', async () => {
@@ -810,7 +1075,7 @@ describe('account service – remove', () => {
     })
     h.svc.setLinks(shopB.id, f.rMany.id, [ali.id])
 
-    h.svc.remove(shop.id)
+    await h.svc.remove(shop.id)
 
     expect(existsSync(join(h.root, shop.profileDirName))).toBe(false)
     expect(existsSync(join(h.root, shopB.profileDirName))).toBe(true)
@@ -826,11 +1091,11 @@ describe('account service – remove', () => {
       fields: { shop_name: 'B 店' },
       links: { [f.rMany.id]: [ali.id] },
     })
-    expect(() => h.svc.remove(shop.id)).toThrow(/账号不存在/)
+    await expect(h.svc.remove(shop.id)).rejects.toThrow(/账号不存在/)
   })
 
-  it('throws for an unknown account id', () => {
+  it('throws for an unknown account id', async () => {
     const h = setup()
-    expect(() => h.svc.remove('missing')).toThrow(/账号不存在/)
+    await expect(h.svc.remove('missing')).rejects.toThrow(/账号不存在/)
   })
 })
