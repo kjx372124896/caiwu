@@ -600,6 +600,25 @@ describe('workbench app', () => {
     ).rejects.toThrow(/在线表格绑定不存在/)
   })
 
+  it('guides the user to open the WPS environment when the EGO profile is missing', async () => {
+    const app = openApp({
+      ego: { listProfiles: async () => [] },
+      runInspectScript: async () => ({
+        status: 'failed',
+        message: 'WPS 采购登记采集失败：createTaskSpace: Profile not found',
+        downloads: [],
+      }),
+    } as Partial<AppOptions>)
+    const storeCat = app.categories.list().find((c) => c.name === '店铺账号')!
+    const store = await app.accounts.create({ categoryId: storeCat.id, name: '店铺一号' })
+    const rows = app.wpsSpreadsheets.replaceForAccount('builtin-wps-account', [
+      { storeAccountId: store.id, url: 'https://www.kdocs.cn/l/abc' },
+    ])
+    await expect(
+      app.collection.inspectWpsSpreadsheet({ spreadsheetId: rows[0].id }),
+    ).rejects.toThrow(/请先在账号管理.*WPS.*打开环境/)
+  })
+
   it('saves WPS bindings when a pre-existing user WPS category was adopted', async () => {
     const base = mkdtempSync(join(tmpdir(), 'wb-app-wps-'))
     try {

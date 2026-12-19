@@ -392,7 +392,13 @@ export function createWorkbenchApp(options: {
     if (result.status === 'login_required') {
       throw new Error('WPS 登录已失效，请先打开 WPS 环境登录后再读取')
     }
-    if (result.status !== 'ok') throw new Error(result.message || '读取金山文档表格失败')
+    if (result.status !== 'ok') {
+      const message = result.message || '读取金山文档表格失败'
+      if (/Profile not found|profile\s+not\s+found/i.test(message)) {
+        throw new Error('WPS 环境尚未初始化，请先在账号管理 → WPS 点击「打开环境」完成登录后再读取')
+      }
+      throw new Error(message)
+    }
     const data =
       result.data && typeof result.data === 'object'
         ? (result.data as Record<string, unknown>)

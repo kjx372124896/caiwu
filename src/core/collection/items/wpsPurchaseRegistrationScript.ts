@@ -8,6 +8,25 @@ import {
 } from './wpsPurchasePure'
 
 const LOGIN_MESSAGE = 'WPS 登录已失效，请在 WPS 环境中重新登录'
+
+export function classifyWpsScriptError(message: string): {
+  status: 'login_required' | 'failed'
+  message: string
+  downloads: []
+} {
+  if (/Profile not found|profile\s+not\s+found/i.test(message)) {
+    return {
+      status: 'login_required',
+      message: 'WPS 环境尚未初始化，请先打开 WPS 环境登录',
+      downloads: [],
+    }
+  }
+  return {
+    status: 'failed',
+    message: 'WPS 采购登记采集失败：' + message,
+    downloads: [],
+  }
+}
 const DEFAULT_PAGE_WAIT_LIMIT_MS = 30000
 const DEFAULT_POLL_INTERVAL_MS = 1000
 
@@ -149,6 +168,7 @@ function scriptRuntime(pageStepSource: string, config: Record<string, unknown>):
   return `${HELPERS_SOURCE}
 
 const CFG = ${JSON.stringify(config)};
+const classifyWpsScriptError = ${classifyWpsScriptError.toString()};
 
 const emit = (result) => {
   console.log('__WB_RESULT__' + JSON.stringify(result));
@@ -224,7 +244,7 @@ try {
   const page = task.page('p1');
   result = await runFlow(page);
 } catch (err) {
-  result = failed('WPS 采购登记采集失败：' + String((err && err.message) || err));
+  result = classifyWpsScriptError(String((err && err.message) || err));
 } finally {
   if (task) {
     try {

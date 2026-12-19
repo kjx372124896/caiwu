@@ -3,6 +3,7 @@ import type { ScriptContext } from '../types'
 import {
   buildWpsInspectSpreadsheetScript,
   buildWpsPurchaseRegistrationScript,
+  classifyWpsScriptError,
   kdocsPageStep,
 } from './wpsPurchaseRegistrationScript'
 
@@ -145,5 +146,21 @@ describe('kdocsPageStep adapter failures', () => {
       ok: true,
       values: [[], [], ['', 'A', 'B'], ['', 'C', 'D']],
     })
+  })
+})
+
+describe('classifyWpsScriptError', () => {
+  it('maps a missing EGO profile to login_required guidance', () => {
+    expect(classifyWpsScriptError('createTaskSpace: Profile not found')).toEqual({
+      status: 'login_required',
+      message: 'WPS 环境尚未初始化，请先打开 WPS 环境登录',
+      downloads: [],
+    })
+  })
+
+  it('keeps other script failures prefixed', () => {
+    const result = classifyWpsScriptError('boom')
+    expect(result.status).toBe('failed')
+    expect(result.message).toContain('WPS 采购登记采集失败：boom')
   })
 })
