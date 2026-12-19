@@ -77,63 +77,153 @@ export async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
     return ''
   }
 
-  function sheetsFromJsApi(workbook: any): any[] {
-    const sheets: any[] = []
-    try {
-      const list = workbook.Sheets
-      if (!list) return sheets
-      const count = Number(list.Count || 0)
-      for (let i = 1; i <= count; i++) {
-        const sheet = typeof list.Item === 'function' ? list.Item(i) : list[i - 1]
-        if (sheet) sheets.push(sheet)
-      }
-      if (sheets.length === 0 && Array.isArray(list)) {
-        for (const sheet of list) sheets.push(sheet)
-      }
-    } catch (err) {}
-    return sheets
+  function columnLetter(column: number): string {
+    let n = Math.floor(Number(column) || 0)
+    if (n < 1) n = 1
+    let out = ''
+    while (n > 0) {
+      const rem = (n - 1) % 26
+      out = String.fromCharCode(65 + rem) + out
+      n = Math.floor((n - 1) / 26)
+    }
+    return out
   }
 
-  function readViaJsApi(sheetName: string): any {
+  function getCache(): any {
     const root: any = typeof window !== 'undefined' ? (window as any) : {}
-    const app = root.Application || (root.wps && root.wps.Application)
-    if (!app || !app.ActiveWorkbook) return { pending: true }
-    const workbook = app.ActiveWorkbook
-    const sheets = sheetsFromJsApi(workbook)
-    if (!sheetName) {
-      const names: string[] = []
-      for (const sheet of sheets) {
-        if (sheet && sheet.Name) names.push(String(sheet.Name))
-      }
-      if (names.length === 0) return { pending: true }
-      return { sheets: names }
+    if (!root.__wbKdocsCache) root.__wbKdocsCache = {}
+    return root.__wbKdocsCache
+  }
+
+  async function getSheets(): Promise<any> {
+    const cache = getCache()
+    if (cache.sheets) return cache.sheets
+    const root: any = typeof window !== 'undefined' ? (window as any) : {}
+    const api = root.WPSOpenApi
+    if (!api || !api.Application) return null
+    let workbook = null
+    try {
+      workbook = await api.Application.ActiveWorkbook
+    } catch (err) {
+      return null
     }
-    let sheet = null
-    for (const candidate of sheets) {
-      if (candidate && String(candidate.Name || '') === sheetName) {
-        sheet = candidate
-        break
+    if (!workbook) return null
+    let sheets = null
+    try {
+      sheets = await workbook.Sheets
+    } catch (err) {
+      return null
+    }
+    if (!sheets) return null
+    let count = 0
+    try {
+      count = Number((await sheets.Count) || 0)
+    } catch (err) {
+      count = 0
+    }
+    if (!Number.isFinite(count) || count <= 0) return null
+    cache.sheets = { obj: sheets, count: count }
+    return cache.sheets
+  }
+
+  async function readNames(): Promise<{ names?: string[]; pending?: boolean }> {
+    const sheets = await getSheets()
+    if (!sheets) return { pending: true }
+    const names: string[] = []
+    for (let i = 1; i <= sheets.count; i++) {
+      try {
+        const sheet = await sheets.obj.Item(i)
+        const name = await sheet.Name
+        names.push(String(name == null ? '' : name))
+      } catch (err) {}
+    }
+    if (names.length === 0) return { pending: true }
+    return { names: names }
+  }
+
+  async function findSheet(sheetName: string): Promise<any> {
+    const sheets = await getSheets()
+    if (!sheets) return { pending: true }
+    const cache = getCache()
+    if (!cache.sheetByName) cache.sheetByName = {}
+    const wanted = String(sheetName || '')
+    if (cache.sheetByName[wanted]) return { sheet: cache.sheetByName[wanted] }
+    for (let i = 1; i <= sheets.count; i++) {
+      let sheet = null
+      let name = ''
+      try {
+        sheet = await sheets.obj.Item(i)
+        name = String((await sheet.Name) || '')
+      } catch (err) {
+        continue
+      }
+      if (name === wanted || name.trim() === wanted.trim()) {
+        cache.sheetByName[wanted] = sheet
+        return { sheet: sheet }
       }
     }
-    if (!sheet) return { error: '找不到子表：' + sheetName }
-    const range = sheet.UsedRange
-    if (!range || range.Value2 === undefined || range.Value2 === null) return { values: [] }
-    let rawRows: any[][]
-    if (Array.isArray(range.Value2)) {
-      rawRows = range.Value2.map((row: any) => (Array.isArray(row) ? row : [row]))
+    return { error: '找不到子表：' + wanted }
+  }
+
+  async function readSheetInfo(sheet: any): Promise<any> {
+    let used = null
+    try {
+      used = await sheet.UsedRange
+    } catch (err) {
+      used = null
+    }
+    if (!used) return { ok: true, info: { firstRow: 1, firstCol: 1, rowCount: 0, colCount: 0 } }
+    let firstRow = 1
+    let firstCol = 1
+    let rowCount = 0
+    let colCount = 0
+    try { firstRow = Number((await used.Row) || 1) } catch (err) {}
+    try { firstCol = Number((await used.Column) || 1) } catch (err) {}
+    try { rowCount = Number((await used.Rows.Count) || 0) } catch (err) {}
+    try { colCount = Number((await used.Columns.Count) || 0) } catch (err) {}
+    return { ok: true, info: { firstRow: firstRow, firstCol: firstCol, rowCount: rowCount, colCount: colCount } }
+  }
+
+  async function readChunk(
+    sheetName: string,
+    startRow: number,
+    endRow: number,
+    firstCol: number,
+    lastCol: number,
+    expectedRows: number,
+    expectedCols: number,
+  ): Promise<any> {
+    const found = await findSheet(sheetName)
+    if (found.pending) return { pending: true }
+    if (found.error) return { ok: false, error: found.error }
+    const address =
+      columnLetter(firstCol) + String(startRow) + ':' + columnLetter(lastCol) + String(endRow)
+    let range = null
+    try {
+      range = await found.sheet.Range(address)
+    } catch (err) {
+      return { ok: false, error: '读取单元格失败：' + String((err && (err as any).message) || err) }
+    }
+    let value = null
+    try {
+      value = await range.Value2
+    } catch (err) {
+      return { ok: false, error: '读取单元格失败：' + String((err && (err as any).message) || err) }
+    }
+    let rows: any[][]
+    if (!Array.isArray(value)) {
+      rows = [[value]]
+    } else if (value.length > 0 && Array.isArray(value[0])) {
+      rows = value
+    } else if (expectedRows === 1) {
+      rows = [value]
+    } else if (expectedCols === 1) {
+      rows = value.map((entry: any) => [entry])
     } else {
-      rawRows = [[range.Value2]]
+      rows = [value]
     }
-    const firstRow = Number(range.Row || 1)
-    const firstColumn = Number(range.Column || 1)
-    const values: any[][] = []
-    for (let i = 1; i < firstRow; i++) values.push([])
-    const columnPad: any[] = []
-    for (let i = 1; i < firstColumn; i++) columnPad.push('')
-    for (const row of rawRows) {
-      values.push(columnPad.concat(row.map(cellToText)))
-    }
-    return { values: values }
+    rows = rows.map((row) => (Array.isArray(row) ? row : [row]).map(cellToText))
+    return { ok: true, rows: rows }
   }
 
   try {
@@ -141,12 +231,29 @@ export async function kdocsPageStep(arg: Record<string, any>): Promise<any> {
     if (step === 'probe') return { ready: true }
     if (step === 'read') {
       const sheetName = String((arg && arg.sheetName) || '')
-      const viaApi = readViaJsApi(sheetName)
-      if (viaApi && viaApi.error) return { ok: false, error: viaApi.error }
-      if (viaApi && viaApi.pending) return { pending: true }
-      if (viaApi && viaApi.sheets) return { ok: true, sheets: viaApi.sheets }
-      if (viaApi && viaApi.values) return { ok: true, values: viaApi.values }
-      return { pending: true }
+      if (!sheetName) {
+        const listed = await readNames()
+        if (listed.pending) return { pending: true }
+        return { ok: true, sheets: listed.names }
+      }
+      return { ok: false, error: '未知步骤：read' }
+    }
+    if (step === 'sheetInfo') {
+      const found = await findSheet(String((arg && arg.sheetName) || ''))
+      if (found.pending) return { pending: true }
+      if (found.error) return { ok: false, error: found.error }
+      return await readSheetInfo(found.sheet)
+    }
+    if (step === 'readChunk') {
+      return await readChunk(
+        String((arg && arg.sheetName) || ''),
+        Number(arg && arg.startRow),
+        Number(arg && arg.endRow),
+        Number(arg && arg.firstCol),
+        Number(arg && arg.lastCol),
+        Number(arg && arg.expectedRows),
+        Number(arg && arg.expectedCols),
+      )
     }
     return { ok: false, error: '未知步骤：' + step }
   } catch (err) {
@@ -270,6 +377,7 @@ export function buildWpsPurchaseRegistrationScript(ctx: ScriptContext): string {
     loginMessage: LOGIN_MESSAGE,
     pollIntervalMs: DEFAULT_POLL_INTERVAL_MS,
     pageWaitLimitMs: DEFAULT_PAGE_WAIT_LIMIT_MS,
+    rowChunkSize: 2000,
   }
   const runtime = scriptRuntime(kdocsPageStep.toString(), config)
   const runFlowSource = `
@@ -277,35 +385,81 @@ async function runFlow(page) {
   const opened = await openPage(page);
   if (opened.loginRequired) return loginRequired();
   if (opened.error) return failed(opened.error);
-  const read = await pollStep(
+  const infoRes = await pollStep(
     page,
-    { step: 'read', sheetName: CFG.sheetName },
+    { step: 'sheetInfo', sheetName: CFG.sheetName },
     (r) => r.loginRequired || r.ok || r.error,
     CFG.pageWaitLimitMs,
   );
-  if (read && read.loginRequired) return loginRequired();
-  if (!read || !read.ok) {
-    if (read && read.pending) return failed('未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格');
-    return failed((read && read.error) || '读取金山文档表格失败');
+  if (infoRes && infoRes.loginRequired) return loginRequired();
+  if (!infoRes || !infoRes.ok) {
+    if (infoRes && infoRes.pending) return failed('未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格');
+    return failed((infoRes && infoRes.error) || '读取金山文档子表失败');
   }
-  const values = Array.isArray(read.values) ? read.values : [];
-  const headerRow = values[CFG.headerRow - 1];
-  if (!headerRow) return failed('第 ' + CFG.headerRow + ' 行表头不存在');
-  const mapped = buildWpsPurchaseRows({
-    headerRow: headerRow,
-    dataRows: values.slice(CFG.headerRow),
-    mapping: CFG.columns,
-    period: CFG.period,
-    storeName: CFG.storeName,
-  });
-  if (!mapped.ok) return failed('表头缺失：' + mapped.missing.join('、'));
-  console.log('[wps-purchase] rows=' + mapped.rows.length + ' skippedOtherMonth=' + mapped.skippedOtherMonth + ' skippedInvalidDate=' + mapped.skippedInvalidDate);
+  const info = infoRes.info || {};
+  const firstRow = Number(info.firstRow || 1);
+  const firstCol = Number(info.firstCol || 1);
+  const rowCount = Number(info.rowCount || 0);
+  const colCount = Number(info.colCount || 0);
+  if (rowCount <= 0 || colCount <= 0) return failed('子表为空：' + CFG.sheetName);
+  const lastRow = firstRow + rowCount - 1;
+  const lastCol = firstCol + colCount - 1;
+  if (CFG.headerRow < firstRow || CFG.headerRow > lastRow) {
+    return failed('第 ' + CFG.headerRow + ' 行表头不存在');
+  }
+  const readRange = async (startRow, endRow) => {
+    const res = await runStep(page, {
+      step: 'readChunk',
+      sheetName: CFG.sheetName,
+      startRow: startRow,
+      endRow: endRow,
+      firstCol: firstCol,
+      lastCol: lastCol,
+      expectedRows: endRow - startRow + 1,
+      expectedCols: colCount,
+    });
+    if (res && res.loginRequired) return { loginRequired: true };
+    if (!res || !res.ok) {
+      if (res && res.pending) return { error: '未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格' };
+      return { error: (res && res.error) || '读取金山文档单元格失败' };
+    }
+    return { rows: Array.isArray(res.rows) ? res.rows : [] };
+  };
+  const headerRead = await readRange(CFG.headerRow, CFG.headerRow);
+  if (headerRead.loginRequired) return loginRequired();
+  if (headerRead.error) return failed(headerRead.error);
+  const headerRow = headerRead.rows[0] || [];
+  const headerCheck = resolveHeaderColumns(headerRow, CFG.columns);
+  if (!headerCheck.ok) return failed('表头缺失：' + headerCheck.missing.join('、'));
+  const allRows = [];
+  let skippedInvalidDate = 0;
+  let skippedOtherMonth = 0;
+  const dataStart = Math.max(CFG.headerRow + 1, firstRow);
+  const chunkSize = Math.max(1, Number(CFG.rowChunkSize || 2000));
+  for (let startRow = dataStart; startRow <= lastRow; startRow += chunkSize) {
+    const endRow = Math.min(lastRow, startRow + chunkSize - 1);
+    const chunkRead = await readRange(startRow, endRow);
+    if (chunkRead.loginRequired) return loginRequired();
+    if (chunkRead.error) return failed(chunkRead.error);
+    const mapped = buildWpsPurchaseRows({
+      headerRow: headerRow,
+      dataRows: chunkRead.rows,
+      mapping: CFG.columns,
+      period: CFG.period,
+      storeName: CFG.storeName,
+    });
+    if (!mapped.ok) return failed('表头缺失：' + mapped.missing.join('、'));
+    for (const row of mapped.rows) allRows.push(row);
+    skippedInvalidDate += mapped.skippedInvalidDate;
+    skippedOtherMonth += mapped.skippedOtherMonth;
+  }
+  console.log('[wps-purchase] rows=' + allRows.length + ' skippedOtherMonth=' + skippedOtherMonth + ' skippedInvalidDate=' + skippedInvalidDate);
   try {
     const fsp = await loadFs();
     const safeStore = String(CFG.storeName || 'store').replace(/[\\\\/:*?"<>|]+/g, '_').trim() || 'store';
     const name = safeStore + '-' + CFG.period + '.json';
     const outPath = CFG.outDir + '/' + name;
-    await fsp.writeFile(outPath, JSON.stringify(mapped.rows, null, 2), 'utf8');
+    await fsp.writeFile(outPath, JSON.stringify(allRows, null, 2), 'utf8');
     return { status: 'ok', downloads: [{ path: outPath, name: name }] };
   } catch (err) {
     return failed('写入采集结果失败：' + String((err && err.message) || err));
@@ -331,6 +485,7 @@ export function buildWpsInspectSpreadsheetScript(input: {
     loginMessage: LOGIN_MESSAGE,
     pollIntervalMs: DEFAULT_POLL_INTERVAL_MS,
     pageWaitLimitMs: DEFAULT_PAGE_WAIT_LIMIT_MS,
+    rowChunkSize: 2000,
   }
   const runtime = scriptRuntime(kdocsPageStep.toString(), config)
   const runFlowSource = `
@@ -352,24 +507,49 @@ async function runFlow(page) {
     }
     return { status: 'ok', downloads: [], data: { sheets: Array.isArray(read.sheets) ? read.sheets : [] } };
   }
-  const read = await pollStep(
+  const infoRes = await pollStep(
     page,
-    { step: 'read', sheetName: CFG.sheetName },
+    { step: 'sheetInfo', sheetName: CFG.sheetName },
     (r) => r.loginRequired || r.ok || r.error,
     CFG.pageWaitLimitMs,
   );
+  if (infoRes && infoRes.loginRequired) return loginRequired();
+  if (!infoRes || !infoRes.ok) {
+    if (infoRes && infoRes.pending) return failed('未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格');
+    return failed((infoRes && infoRes.error) || '读取金山文档表头失败');
+  }
+  const info = infoRes.info || {};
+  const firstRow = Number(info.firstRow || 1);
+  const firstCol = Number(info.firstCol || 1);
+  const rowCount = Number(info.rowCount || 0);
+  const colCount = Number(info.colCount || 0);
+  const lastRow = firstRow + rowCount - 1;
+  if (rowCount <= 0 || colCount <= 0 || CFG.headerRow < firstRow || CFG.headerRow > lastRow) {
+    return failed('第 ' + CFG.headerRow + ' 行表头不存在');
+  }
+  const read = await runStep(page, {
+    step: 'readChunk',
+    sheetName: CFG.sheetName,
+    startRow: CFG.headerRow,
+    endRow: CFG.headerRow,
+    firstCol: firstCol,
+    lastCol: firstCol + colCount - 1,
+    expectedRows: 1,
+    expectedCols: colCount,
+  });
   if (read && read.loginRequired) return loginRequired();
   if (!read || !read.ok) {
     if (read && read.pending) return failed('未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格');
     return failed((read && read.error) || '读取金山文档表头失败');
   }
-  const values = Array.isArray(read.values) ? read.values : [];
-  const headerRow = values[CFG.headerRow - 1] || [];
+  const rows = Array.isArray(read.rows) ? read.rows : [];
+  const headerRow = rows[0] || [];
   const columns = [];
   for (const cell of headerRow) {
     const text = cellText(cell);
     if (text !== '') columns.push(text);
   }
+  if (columns.length === 0) return failed('第 ' + CFG.headerRow + ' 行表头为空');
   return { status: 'ok', downloads: [], data: { columns: columns } };
 }
 `

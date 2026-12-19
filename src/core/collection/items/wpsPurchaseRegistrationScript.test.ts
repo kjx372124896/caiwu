@@ -100,7 +100,7 @@ describe('generated script helpers', () => {
   })
 })
 
-describe('kdocsPageStep adapter failures', () => {
+describe('kdocsPageStep WPSOpenApi adapter', () => {
   const originalWindow = (globalThis as any).window
   const originalDocument = (globalThis as any).document
   const originalLocation = (globalThis as any).location
@@ -111,56 +111,111 @@ describe('kdocsPageStep adapter failures', () => {
     ;(globalThis as any).location = loc
   }
 
+  function makeNowb(): any {
+    return { WPSOpenApi: { Application: { ActiveWorkbook: Promise.resolve(null) } } }
+  }
+
+  function makeWorkbook(sheets: any[]): any {
+    const sheetsObj = {
+      Count: sheets.length,
+      Item: (i: number) => Promise.resolve(sheets[i - 1]),
+    }
+    return { WPSOpenApi: { Application: { ActiveWorkbook: Promise.resolve({ Sheets: Promise.resolve(sheetsObj) }) } } }
+  }
+
   afterEach(() => {
     ;(globalThis as any).window = originalWindow
     ;(globalThis as any).document = originalDocument
     ;(globalThis as any).location = originalLocation
   })
 
-  it('fails clearly when the configured sub-sheet is not found instead of using the active sheet', async () => {
-    const sheetA = { Name: '其他', UsedRange: { Row: 1, Column: 1, Value2: [['h']] } }
-    const sheetB = { Name: '采购登记', UsedRange: { Row: 1, Column: 1, Value2: [['日期']] } }
-    const Sheets = { Count: 2, Item: (i: number) => (i === 1 ? sheetA : sheetB) }
-    setGlobals({ Application: { ActiveWorkbook: { Sheets, ActiveSheet: sheetA } } })
-    const result = await kdocsPageStep({ step: 'read', sheetName: '采购登记' })
-    // Found sheet B, so this succeeds:
-    expect(result.ok).toBe(true)
-    const missing = await kdocsPageStep({ step: 'read', sheetName: '不存在' })
+  it('fails clearly when the configured sub-sheet is not found', async () => {
+    setGlobals(makeWorkbook([{ Name: '其他' }]))
+    const missing = await kdocsPageStep({ step: 'sheetInfo', sheetName: '不存在' })
     expect(missing).toEqual({ ok: false, error: '找不到子表：不存在' })
   })
 
-  it('returns pending instead of terminal error while the page API is not ready', async () => {
+  it('returns pending while WPSOpenApi or the workbook is not ready', async () => {
     setGlobals({})
-    expect(await kdocsPageStep({ step: 'read', sheetName: '采购登记' })).toEqual({ pending: true })
+    expect(await kdocsPageStep({ step: 'sheetInfo', sheetName: '采购登记' })).toEqual({ pending: true })
     expect(await kdocsPageStep({ step: 'read', sheetName: '' })).toEqual({ pending: true })
+    setGlobals(makeNowb())
+    expect(await kdocsPageStep({ step: 'sheetInfo', sheetName: '采购登记' })).toEqual({ pending: true })
   })
 
-  it('shifts UsedRange values so header row indexes are absolute from row/column 1', async () => {
+  it('lists sheet names through WPSOpenApi', async () => {
+    setGlobals(makeWorkbook([{ Name: '利润' }, { Name: '采购登记' }]))
+    expect(await kdocsPageStep({ step: 'read', sheetName: '' })).toEqual({
+      ok: true,
+      sheets: ['利润', '采购登记'],
+    })
+  })
+
+  it('reads used-range info and chunk rows through sheet.Range with A1 addresses', async () => {
+    const addresses: string[] = []
     const sheet = {
       Name: '采购登记',
-      UsedRange: { Row: 3, Column: 2, Value2: [['A', 'B'], ['C', 'D']] },
+      UsedRange: {
+        Row: 3,
+        Column: 2,
+        Rows: { Count: 4 },
+        Columns: { Count: 3 },
+      },
+      Range: (address: string) => {
+        addresses.push(address)
+        return {
+          Value2: Promise.resolve([
+            ['日期', '子订单号', '采购单号'],
+            ['2026-11-02', 'SO-1', 'PO-1'],
+          ]),
+        }
+      },
     }
-    const Sheets = { Count: 1, Item: () => sheet }
-    setGlobals({ Application: { ActiveWorkbook: { Sheets } } })
-    expect(await kdocsPageStep({ step: 'read', sheetName: '采购登记' })).toEqual({
+    setGlobals(makeWorkbook([sheet]))
+    expect(await kdocsPageStep({ step: 'sheetInfo', sheetName: '采购登记' })).toEqual({
       ok: true,
-      values: [[], [], ['', 'A', 'B'], ['', 'C', 'D']],
+      info: { firstRow: 3, firstCol: 2, rowCount: 4, colCount: 3 },
     })
-  })
-})
-
-describe('classifyWpsScriptError', () => {
-  it('maps a missing EGO profile to login_required guidance', () => {
-    expect(classifyWpsScriptError('createTaskSpace: Profile not found')).toEqual({
-      status: 'login_required',
-      message: 'WPS 环境尚未初始化，请先打开 WPS 环境登录',
-      downloads: [],
+    const chunk = await kdocsPageStep({
+      step: 'readChunk',
+      sheetName: '采购登记',
+      startRow: 3,
+      endRow: 4,
+      firstCol: 2,
+      lastCol: 4,
+      expectedRows: 2,
+      expectedCols: 3,
     })
+    expect(chunk).toEqual({
+      ok: true,
+      rows: [
+        ['日期', '子订单号', '采购单号'],
+        ['2026-11-02', 'SO-1', 'PO-1'],
+      ],
+    })
+    expect(addresses).toEqual(['B3:D4'])
   })
 
-  it('keeps other script failures prefixed', () => {
-    const result = classifyWpsScriptError('boom')
-    expect(result.status).toBe('failed')
-    expect(result.message).toContain('WPS 采购登记采集失败：boom')
+  it('normalizes single-row range values in 1D or 2D shapes', async () => {
+    for (const value of [['日期', '子订单号'], [['日期', '子订单号']]]) {
+      const sheet = {
+        Name: '采购登记',
+        UsedRange: { Row: 1, Column: 1, Rows: { Count: 3 }, Columns: { Count: 2 } },
+        Range: () => ({ Value2: Promise.resolve(value) }),
+      }
+      setGlobals(makeWorkbook([sheet]))
+      expect(
+        await kdocsPageStep({
+          step: 'readChunk',
+          sheetName: '采购登记',
+          startRow: 1,
+          endRow: 1,
+          firstCol: 1,
+          lastCol: 2,
+          expectedRows: 1,
+          expectedCols: 2,
+        }),
+      ).toEqual({ ok: true, rows: [['日期', '子订单号']] })
+    }
   })
 })
