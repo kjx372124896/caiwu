@@ -111,4 +111,27 @@ describe('wps spreadsheet service', () => {
     expect(cleared[0].remark).toBe('')
   })
 
+  it('accepts store accounts when the store category was adopted by name with a custom id', () => {
+    const db = openDatabase(':memory:')
+    migrate(db)
+    const ts = '2026-01-01T00:00:00.000Z'
+    db.prepare(
+      `INSERT INTO account_categories (id, name, profile_prefix, sort_order, is_builtin, created_at, updated_at)
+       VALUES ('custom-store-cat', '店铺账号', 'store', 1, 0, ?, ?)`,
+    ).run(ts, ts)
+    seedBuiltInCategories(db, { now: () => new Date(ts) })
+    ensureBuiltInWpsAccount(db, { now: () => new Date(ts) })
+    db.prepare(
+      `INSERT INTO accounts (id, category_id, name, profile_dir_name, login_status, note, created_at, updated_at)
+       VALUES ('store-custom', 'custom-store-cat', 'hongjiangchi', '店铺账号hongjiangchi', 'ready', '', ?, ?)`,
+    ).run(ts, ts)
+    const svc = createWpsSpreadsheetService(db, { now: () => new Date(ts), newId: () => 'ws-1' })
+    const rows = svc.replaceForAccount(WPS_ACCOUNT_ID, [
+      { storeAccountId: 'store-custom', url: 'https://www.kdocs.cn/l/ct1MC7FLd6ik', remark: '' },
+    ])
+    expect(rows).toHaveLength(1)
+    expect(rows[0].storeAccountId).toBe('store-custom')
+    db.close()
+  })
+
 })

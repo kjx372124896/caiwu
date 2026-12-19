@@ -103,9 +103,14 @@ export function createWpsSpreadsheetService(
       const cleaned = entries.map((entry) => {
         const storeAccountId = String(entry.storeAccountId ?? '').trim()
         const store = db
-          .prepare('SELECT id, category_id FROM accounts WHERE id = ?')
+          .prepare(
+            `SELECT a.id AS id, a.category_id AS category_id
+               FROM accounts a
+               JOIN account_categories c ON c.id = a.category_id
+              WHERE a.id = ? AND (c.id = 'builtin-category-store' OR c.name = '店铺账号')`,
+          )
           .get(storeAccountId) as { id: string; category_id: string } | undefined
-        if (!store || store.category_id !== 'builtin-category-store') {
+        if (!store) {
           throw new Error(`店铺账号不存在或不是店铺账号分类：${storeAccountId}`)
         }
         if (storeIds.has(storeAccountId)) throw new Error('店铺已绑定在线表格')
