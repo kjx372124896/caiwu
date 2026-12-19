@@ -78,7 +78,12 @@ const api: WorkbenchApi = {
       filter === undefined
         ? invoke(CHANNELS.data.listRawFiles)
         : invoke(CHANNELS.data.listRawFiles, filter),
-    revealRawFile: (id) => invoke(CHANNELS.data.revealRawFile, id)
+    revealRawFile: (id) => invoke(CHANNELS.data.revealRawFile, id),
+    importManualBill: (input) => invoke(CHANNELS.data.importManualBill, input),
+    listBillAccountMappings: (datasetId) =>
+      invoke(CHANNELS.data.listBillAccountMappings, datasetId),
+    saveBillAccountMapping: (input) => invoke(CHANNELS.data.saveBillAccountMapping, input),
+    removeBillAccountMapping: (input) => invoke(CHANNELS.data.removeBillAccountMapping, input)
   },
   statistics: {
     items: () => invoke(CHANNELS.statistics.items),

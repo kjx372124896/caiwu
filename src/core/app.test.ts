@@ -290,12 +290,21 @@ describe('workbench app', () => {
     const jstAccount = await app.accounts.create({ categoryId: jstCat.id, name: '聚水潭联调账号' })
     expect(jstAccount.loginStatus).toBe('pending_login')
 
-    expect(app.collection.items().map((i) => i.id)).toEqual(['jst-orders', 'alibaba-orders'])
+    expect(app.collection.items().map((i) => i.id)).toEqual([
+      'jst-orders',
+      'alibaba-orders',
+      'store-account-balance',
+    ])
     expect(app.collection.items().map((i) => [i.tableName, i.tableTitle])).toEqual([
       ['聚水潭订单明细', '聚水潭订单明细'],
       ['阿里巴巴订单明细', '阿里巴巴订单明细'],
+      ['店铺账号余额', '店铺账号余额'],
     ])
-    expect(app.collection.latestRuns()).toEqual({ 'jst-orders': null, 'alibaba-orders': null })
+    expect(app.collection.latestRuns()).toEqual({
+      'jst-orders': null,
+      'alibaba-orders': null,
+      'store-account-balance': null,
+    })
 
     const savedOrders = app.collection.saveBinding('jst-orders', {
       categoryId: jstCat.id,

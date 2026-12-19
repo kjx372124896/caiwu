@@ -68,7 +68,11 @@ export const CHANNELS = {
     datasets: 'wb:data:datasets',
     queryDataset: 'wb:data:queryDataset',
     listRawFiles: 'wb:data:listRawFiles',
-    revealRawFile: 'wb:data:revealRawFile'
+    revealRawFile: 'wb:data:revealRawFile',
+    importManualBill: 'wb:data:importManualBill',
+    listBillAccountMappings: 'wb:data:listBillAccountMappings',
+    saveBillAccountMapping: 'wb:data:saveBillAccountMapping',
+    removeBillAccountMapping: 'wb:data:removeBillAccountMapping'
   },
   statistics: {
     items: 'wb:statistics:items',

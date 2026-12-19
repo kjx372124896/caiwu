@@ -295,15 +295,36 @@ export function createAccountService(
       (db.prepare('SELECT profile_dir_name AS name FROM accounts').all() as unknown as { name: string }[])
         .map((row) => row.name.toLowerCase()),
     )
-    let dir = baseDir
-    for (let index = 2; takenDirs.has(dir.toLowerCase()) || existsSync(join(root, dir)); index++) {
-      const suffix = ` (${index})`
-      const prefix = baseDir.slice(0, MAX_PROFILE_DIR_NAME_LENGTH - suffix.length).replace(/[ .]+$/g, '')
-      dir = `${prefix}${suffix}`
+    if (takenDirs.has(baseDir.toLowerCase())) {
+      throw new Error(`账号已存在：${category.name}${name}`)
     }
-    // Throws (e.g. directory already exists) before anything is written to the database;
-    // a pre-existing directory must never be cleaned up.
-    createProfileDir(root, dir)
+
+    // An existing EGO profile in the shared User Data root is reused instead of creating a duplicate.
+    let reusedProfiles: Awaited<ReturnType<EgoCli['listProfiles']>> | null = null
+    let reused = false
+    if (existsSync(join(root, baseDir))) {
+      try {
+        const profiles = await deps.ego.listProfiles()
+        if (Array.isArray(profiles)) {
+          reusedProfiles = profiles
+          reused = profiles.some((p) => p.id === baseDir)
+        }
+      } catch (err) {
+        if (!(err instanceof EgoCliError)) throw err
+      }
+    }
+
+    let dir = baseDir
+    if (!reused) {
+      for (let index = 2; takenDirs.has(dir.toLowerCase()) || existsSync(join(root, dir)); index++) {
+        const suffix = ` (${index})`
+        const prefix = baseDir.slice(0, MAX_PROFILE_DIR_NAME_LENGTH - suffix.length).replace(/[ .]+$/g, '')
+        dir = `${prefix}${suffix}`
+      }
+      // Throws (e.g. directory already exists) before anything is written to the database;
+      // a pre-existing directory must never be cleaned up.
+      createProfileDir(root, dir)
+    }
     const created = now().toISOString()
 
     try {
@@ -326,27 +347,36 @@ export function createAccountService(
         insertLinks(id, links)
       })
 
-      // Initialize this profile inside the existing shared EGO User Data root.
-      await deps.profileBrowser.openProfile(root, dir, { displayName: `${category.name}${name}` })
-
-      // Registration is separate from website login; this is only a readiness probe.
-      try {
-        const profiles = await deps.ego.listProfiles()
-        if (Array.isArray(profiles) && profiles.some((p) => p.id === dir)) {
+      if (reused) {
+        // The EGO profile already exists; mark it ready from the profile list we just read.
+        if (reusedProfiles?.some((p) => p.id === dir)) {
           db.prepare("UPDATE accounts SET login_status = 'ready' WHERE id = ?").run(id)
         }
-      } catch (err) {
-        if (!(err instanceof EgoCliError)) throw err
+      } else {
+        // Initialize this profile inside the existing shared EGO User Data root.
+        await deps.profileBrowser.openProfile(root, dir, { displayName: `${category.name}${name}` })
+
+        // Registration is separate from website login; this is only a readiness probe.
+        try {
+          const profiles = await deps.ego.listProfiles()
+          if (Array.isArray(profiles) && profiles.some((p) => p.id === dir)) {
+            db.prepare("UPDATE accounts SET login_status = 'ready' WHERE id = ?").run(id)
+          }
+        } catch (err) {
+          if (!(err instanceof EgoCliError)) throw err
+        }
       }
 
       return get(id)
     } catch (err) {
       // Best-effort cleanup of both sides so no half-created account remains.
-      try {
-        // Never remove browser-written data from a profile that may already be open.
-        if (readdirSync(join(root, dir)).length === 0) removeProfileDir(root, dir)
-      } catch {
-        // Keep the original error.
+      if (!reused) {
+        try {
+          // Never remove browser-written data from a profile that may already be open.
+          if (readdirSync(join(root, dir)).length === 0) removeProfileDir(root, dir)
+        } catch {
+          // Keep the original error.
+        }
       }
       try {
         deleteAccountRows(id)

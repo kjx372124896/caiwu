@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { BUILTIN_COLLECTION_ITEMS } from '../../core/collection/items/index'
 import { createCollectionRegistry, type CollectionRegistry } from '../../core/collection/registry'
+import { ALIPAY_BILL_HEADERS } from '../../core/imports/alipayBill'
 import { createTestPgDb } from '../db/testDb'
 import { importRawFileAndIngest } from './rawFiles'
 import {
@@ -75,19 +76,31 @@ describe('server dataset queries', () => {
     )
 
     const datasets = await listServerDatasets(ctx.db)
-    expect(datasets).toEqual([
-      {
-        id: 'jst-orders',
-        title: '聚水潭订单明细',
-        itemId: 'jst-orders',
-        table: '聚水潭订单明细',
-        columns: [
-          { key: '内部订单号', label: '内部订单号', kind: 'text' },
-          { key: '店铺名称', label: '店铺名称', kind: 'text' },
-          { key: '卖家实收', label: '卖家实收', kind: 'text' },
-          { key: 'SKU', label: 'SKU', kind: 'text' },
-        ],
-      },
+    expect(datasets.map((dataset) => dataset.id)).toEqual([
+      'jst-orders',
+      'store-alipay-bill',
+      'procurement-alipay-bill',
+    ])
+    expect(datasets[0]).toEqual({
+      id: 'jst-orders',
+      title: '聚水潭订单明细',
+      itemId: 'jst-orders',
+      table: '聚水潭订单明细',
+      manualImport: false,
+      columns: [
+        { key: '内部订单号', label: '内部订单号', kind: 'text' },
+        { key: '店铺名称', label: '店铺名称', kind: 'text' },
+        { key: '卖家实收', label: '卖家实收', kind: 'text' },
+        { key: 'SKU', label: 'SKU', kind: 'text' },
+      ],
+    })
+    expect(datasets.slice(1).map((dataset) => [dataset.title, dataset.manualImport])).toEqual([
+      ['店铺支付宝账单', true],
+      ['采购支付宝账单', true],
+    ])
+    expect(datasets[1].columns.map((column) => column.key)).toEqual([
+      '账号名称',
+      ...ALIPAY_BILL_HEADERS,
     ])
 
     const rawFiles = await listServerRawFiles(ctx.db)

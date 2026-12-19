@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { IpcMain } from 'electron'
@@ -37,7 +37,16 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'retryRun',
     'cancelBatch',
   ],
-  data: ['datasets', 'queryDataset', 'listRawFiles', 'revealRawFile'],
+  data: [
+    'datasets',
+    'queryDataset',
+    'listRawFiles',
+    'revealRawFile',
+    'importManualBill',
+    'listBillAccountMappings',
+    'saveBillAccountMapping',
+    'removeBillAccountMapping',
+  ],
   statistics: ['items', 'bindings', 'saveBinding', 'run', 'latest'],
   exceptions: ['setDisposition'],
 }
@@ -58,7 +67,7 @@ describe('ipc channels', () => {
 
     const channels = leafChannels()
     expect(new Set(channels).size).toBe(channels.length)
-    expect(channels).toHaveLength(47)
+    expect(channels).toHaveLength(51)
 
     const tree = CHANNELS as unknown as Record<string, Record<string, string>>
     for (const [domain, methods] of Object.entries(tree)) {
@@ -80,6 +89,10 @@ describe('registerIpc', () => {
     (root: string, dirName: string, options?: { displayName?: string; startUrl?: string }) => Promise<void>
   >()
   let showItemInFolder: ReturnType<typeof vi.fn<IpcExtras['showItemInFolder']>>
+  const importManualBill = vi.fn()
+  const listBillAccountMappings = vi.fn()
+  const saveBillAccountMapping = vi.fn()
+  const removeBillAccountMapping = vi.fn()
 
   const call = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const listener = handlers.get(channel)
@@ -106,6 +119,10 @@ describe('registerIpc', () => {
         logout: async () => {},
         me: async () => ({ id: 'u1', username: 'admin', displayName: '管理员' }),
         ingestRawFile: async () => { throw new Error('unused') },
+        importManualBill,
+        listBillAccountMappings,
+        saveBillAccountMapping,
+        removeBillAccountMapping,
         downloadRawFile: async (id: string, destDir: string) => {
           if (id === 'missing') throw new Error('原始文件不存在：missing')
           return join(destDir, 'cached.json')
@@ -120,6 +137,10 @@ describe('registerIpc', () => {
     writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ serverUrl: 'http://srv', profileRoot: defaultRoot }), 'utf8')
     handlers = new Map()
     openProfile.mockReset().mockResolvedValue(undefined)
+    importManualBill.mockReset().mockResolvedValue({ rowCount: 0 })
+    listBillAccountMappings.mockReset().mockResolvedValue([])
+    saveBillAccountMapping.mockReset().mockResolvedValue({})
+    removeBillAccountMapping.mockReset().mockResolvedValue(undefined)
     showItemInFolder = vi.fn<IpcExtras['showItemInFolder']>(() => {})
     const fakeIpc = {
       handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => {
@@ -209,6 +230,7 @@ describe('registerIpc', () => {
     expect(((await call(CHANNELS.collection.items)) as { id: string }[]).map((i) => i.id)).toEqual([
       'jst-orders',
       'alibaba-orders',
+      'store-account-balance',
     ])
     expect(((await call(CHANNELS.statistics.items)) as { id: string }[]).map((i) => i.id)).toEqual([
       'store-sales-expense',
@@ -217,6 +239,7 @@ describe('registerIpc', () => {
     expect(await call(CHANNELS.collection.latestRuns)).toEqual({
       'jst-orders': null,
       'alibaba-orders': null,
+      'store-account-balance': null,
     })
     await expect(
       call(CHANNELS.collection.runItem, 'jst-orders', { period: '2026-11' }),
@@ -260,5 +283,54 @@ describe('registerIpc', () => {
       '原始文件不存在：missing',
     )
     expect(showItemInFolder).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes manual import bytes to a temp file, forwards them, and cleans up', async () => {
+    let seenPath = ''
+    importManualBill.mockImplementation(async (input: { filePath: string; fileName: string; datasetId: string }) => {
+      seenPath = input.filePath
+      expect(existsSync(input.filePath)).toBe(true)
+      expect(readFileSync(input.filePath, 'utf8')).toBe('账务流水号')
+      return { rowCount: 2 }
+    })
+    const bytes = new TextEncoder().encode('账务流水号')
+    const result = await call(CHANNELS.data.importManualBill, {
+      datasetId: 'store-alipay-bill',
+      fileName: '20886427316302000156_202611_账务明细_1.csv',
+      bytes,
+    })
+    expect(result).toEqual({ rowCount: 2 })
+    expect(importManualBill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetId: 'store-alipay-bill',
+        fileName: '20886427316302000156_202611_账务明细_1.csv',
+      }),
+    )
+    expect(seenPath).toContain(join('tmp', 'manual-import'))
+    expect(existsSync(seenPath)).toBe(false)
+  })
+
+  it('forwards bill account mapping calls', async () => {
+    const mappings = [
+      {
+        datasetId: 'store-alipay-bill',
+        accountId: '2088',
+        accountName: '一号店',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+      },
+    ]
+    const saved = mappings[0]
+    listBillAccountMappings.mockResolvedValue(mappings)
+    saveBillAccountMapping.mockResolvedValue(saved)
+    removeBillAccountMapping.mockResolvedValue(undefined)
+
+    expect(await call(CHANNELS.data.listBillAccountMappings, 'store-alipay-bill')).toEqual(mappings)
+    expect(listBillAccountMappings).toHaveBeenCalledWith('store-alipay-bill')
+    const saveInput = { datasetId: 'store-alipay-bill', accountId: '2088', accountName: '一号店' }
+    expect(await call(CHANNELS.data.saveBillAccountMapping, saveInput)).toEqual(saved)
+    expect(saveBillAccountMapping).toHaveBeenCalledWith(saveInput)
+    const removeInput = { datasetId: 'store-alipay-bill', accountId: '2088' }
+    expect(await call(CHANNELS.data.removeBillAccountMapping, removeInput)).toBeUndefined()
+    expect(removeBillAccountMapping).toHaveBeenCalledWith(removeInput)
   })
 })

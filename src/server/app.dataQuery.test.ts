@@ -63,7 +63,12 @@ describe('data query routes', () => {
 
       const datasets = await app.inject({ method: 'POST', url: '/api/data/datasets', headers, payload: {} })
       expect(datasets.statusCode).toBe(200)
-      expect((datasets.json() as { result: unknown[] }).result).toHaveLength(1)
+      const datasetList = (datasets.json() as { result: Array<{ id: string; manualImport?: boolean }> }).result
+      expect(datasetList.map((d) => [d.id, Boolean(d.manualImport)])).toEqual([
+        ['jst-orders', false],
+        ['store-alipay-bill', true],
+        ['procurement-alipay-bill', true],
+      ])
 
       const query = await app.inject({
         method: 'POST',

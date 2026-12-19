@@ -38,10 +38,11 @@ import type {
   DatasetQueryResult,
   RawFileInfo,
 } from './data/datasets'
+import type { BillAccountMapping } from './imports/accountMappings'
 import { migrate, openDatabase } from './db/database'
 import { createServerApiClient, ServerApiError } from './server/client'
 import { readLocalConfig, writeLocalConfig, type TokenStore } from './settings/localConfig'
-import type { AuthUser, ServerApiClient } from '../shared/serverApi'
+import type { AuthUser, IngestRawFileResult, ServerApiClient } from '../shared/serverApi'
 import { createEgoCli, type EgoCli } from './profiles/egoCli'
 import { createProfileBrowser, type ProfileBrowser } from './profiles/profileBrowser'
 import {
@@ -130,6 +131,21 @@ export interface WorkbenchApp {
     listRawFiles(filter?: { period?: string; source?: string }): Promise<RawFileInfo[]>
     /** Downloads the raw file into the local cache and resolves its cached path. */
     revealRawFile(id: string): Promise<string>
+    importManualBill(input: {
+      datasetId: string
+      filePath: string
+      fileName: string
+    }): Promise<IngestRawFileResult>
+    listBillAccountMappings(datasetId: string): Promise<BillAccountMapping[]>
+    saveBillAccountMapping(input: {
+      datasetId: string
+      accountId: string
+      accountName: string
+    }): Promise<BillAccountMapping>
+    removeBillAccountMapping(input: {
+      datasetId: string
+      accountId: string
+    }): Promise<void>
   }
   statistics: {
     items(): StatItemInfo[]
@@ -474,6 +490,13 @@ export function createWorkbenchApp(options: {
       listRawFiles: async (filter) => getServerClient().listRawFiles(filter),
       revealRawFile: async (id) =>
         getServerClient().downloadRawFile(id, join(dataDir, 'raw-cache', id)),
+      importManualBill: async (input) => getServerClient().importManualBill(input),
+      listBillAccountMappings: async (datasetId) =>
+        getServerClient().listBillAccountMappings(datasetId),
+      saveBillAccountMapping: async (input) =>
+        getServerClient().saveBillAccountMapping(input),
+      removeBillAccountMapping: async (input) =>
+        getServerClient().removeBillAccountMapping(input),
     },
     statistics: {
       items: () => statisticsRegistry.listInfo(),

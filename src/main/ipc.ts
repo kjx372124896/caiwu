@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { IpcMain } from 'electron'
 import type { WorkbenchApp } from '../core/app'
 import { CHANNELS } from '../shared/channels'
@@ -113,6 +116,46 @@ export function registerIpc(
     const p = await app.data.revealRawFile(id)
     extras.showItemInFolder(p)
   })
+
+  handle(
+    CHANNELS.data.importManualBill,
+    async (input: { datasetId: string; fileName: string; bytes: Uint8Array }) => {
+      if (
+        !input ||
+        typeof input.datasetId !== 'string' ||
+        typeof input.fileName !== 'string' ||
+        !(input.bytes instanceof Uint8Array)
+      ) {
+        throw new Error('无效的导入参数')
+      }
+      const dir = join(app.dataDir(), 'tmp', 'manual-import', randomUUID())
+      mkdirSync(dir, { recursive: true })
+      const filePath = join(dir, 'upload.csv')
+      try {
+        writeFileSync(filePath, Buffer.from(input.bytes))
+        return await app.data.importManualBill({
+          datasetId: input.datasetId,
+          filePath,
+          fileName: input.fileName,
+        })
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  )
+  handle(CHANNELS.data.listBillAccountMappings, (datasetId: string) =>
+    app.data.listBillAccountMappings(datasetId)
+  )
+  handle(
+    CHANNELS.data.saveBillAccountMapping,
+    (input: Parameters<WorkbenchApp['data']['saveBillAccountMapping']>[0]) =>
+      app.data.saveBillAccountMapping(input)
+  )
+  handle(
+    CHANNELS.data.removeBillAccountMapping,
+    (input: Parameters<WorkbenchApp['data']['removeBillAccountMapping']>[0]) =>
+      app.data.removeBillAccountMapping(input)
+  )
 
   handle(CHANNELS.statistics.items, () => app.statistics.items())
   handle(CHANNELS.statistics.bindings, () => app.statistics.bindings())

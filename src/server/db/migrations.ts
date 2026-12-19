@@ -80,6 +80,19 @@ BEGIN
 END $$;
 `,
   },
+  {
+    version: 3,
+    name: '支付宝账单账号映射',
+    sql: `
+CREATE TABLE "支付宝账单账号映射" (
+  "数据集编号" text NOT NULL,
+  "账号编号" text NOT NULL,
+  "账号名称" text NOT NULL,
+  "更新时间" timestamptz NOT NULL,
+  PRIMARY KEY ("数据集编号","账号编号")
+);
+`,
+  },
 ]
 
 export async function runMigrations(db: PgDb): Promise<void> {

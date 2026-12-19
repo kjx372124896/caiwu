@@ -9,6 +9,7 @@ import type {
   DatasetQueryResult,
   RawFileInfo,
 } from '../../core/data/datasets'
+import type { BillAccountMapping } from '../../core/imports/accountMappings'
 import type { StatResult } from '../../core/statistics/types'
 import type {
   AuthUser,
@@ -164,6 +165,32 @@ export function createServerApiClient(opts: ServerApiClientOptions): ServerApiCl
         body: form,
       })
       return parseEnvelope<IngestRawFileResult>(res)
+    },
+    async importManualBill(input): Promise<IngestRawFileResult> {
+      const bytes = await readFile(input.filePath)
+      const form = new FormData()
+      form.append('file', new Blob([new Uint8Array(bytes)]), input.fileName)
+      form.append('datasetId', input.datasetId)
+      form.append('fileName', input.fileName)
+      const res = await fetchOrThrow(url('/api/manual-imports'), {
+        method: 'POST',
+        headers: authHeaders(),
+        body: form,
+      })
+      return parseEnvelope<IngestRawFileResult>(res)
+    },
+    listBillAccountMappings(datasetId) {
+      return requestJson<BillAccountMapping[]>('/api/data/listBillAccountMappings', {
+        body: { datasetId },
+      })
+    },
+    saveBillAccountMapping(input) {
+      return requestJson<BillAccountMapping>('/api/data/saveBillAccountMapping', {
+        body: input,
+      })
+    },
+    async removeBillAccountMapping(input) {
+      await requestJson<null>('/api/data/removeBillAccountMapping', { body: input })
     },
     async downloadRawFile(id: string, destDir: string): Promise<string> {
       const res = await fetchOrThrow(url(`/api/raw-files/${encodeURIComponent(id)}/download`), {

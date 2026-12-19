@@ -11,7 +11,17 @@ import type { CollectionItem } from '../core/collection/types'
 import { BUILTIN_STAT_ITEMS } from '../core/statistics/items/index'
 import { createAuthService, type AuthUser } from './auth/auth'
 import { computeStatisticItem } from './statistics/compute'
-import { getRawFileDownload, hasAccountData, importRawFileAndIngest } from './data/rawFiles'
+import {
+  getRawFileDownload,
+  hasAccountData,
+  importManualBillAndIngest,
+  importRawFileAndIngest,
+} from './data/rawFiles'
+import {
+  listBillAccountMappings,
+  removeBillAccountMapping,
+  saveBillAccountMapping,
+} from './data/accountMappings'
 import { listServerDatasets, listServerRawFiles, queryServerDataset } from './data/datasets'
 import type { PgDb } from './db/pgDb'
 import { HttpError } from './httpError'
@@ -176,12 +186,112 @@ export function createServer(opts: CreateServerOptions): FastifyInstance {
     }
   })
 
+  app.post('/api/manual-imports', { preHandler: guard }, async (request) => {
+    const fields: Record<string, string> = {}
+    let tempPath: string | null = null
+    let uploadedName = ''
+    const tmpDir = join(opts.dataDir, 'tmp')
+    mkdirSync(tmpDir, { recursive: true })
+    try {
+      const parts = request.parts()
+      for await (const part of parts) {
+        if (part.type === 'file') {
+          if (tempPath !== null) {
+            part.file.resume()
+            continue
+          }
+          uploadedName = part.filename ?? ''
+          tempPath = join(tmpDir, newId())
+          await pipeline(part.file, createWriteStream(tempPath))
+        } else {
+          fields[part.fieldname] = String(part.value ?? '')
+        }
+      }
+      if (tempPath === null) throw new HttpError(400, 'BAD_REQUEST', '缺少上传文件')
+      const datasetId = fields.datasetId ?? ''
+      const fileName = fields.fileName || uploadedName || 'bill.csv'
+      try {
+        const result = await importManualBillAndIngest(
+          opts.db,
+          {
+            sourceFile: tempPath,
+            fileName,
+            datasetId,
+            uploadUserId: request.user?.id ?? null,
+          },
+          { dataDir: opts.dataDir, now: opts.now, newId: opts.newId },
+        )
+        return { result }
+      } catch (err) {
+        throw toServiceHttpError(err)
+      }
+    } finally {
+      if (tempPath) rmSync(tempPath, { force: true })
+    }
+  })
+
   app.post('/api/data/hasAccountData', { preHandler: guard }, async (request) => {
     const body = request.body as { accountId?: unknown } | undefined
     if (typeof body?.accountId !== 'string' || !body.accountId) {
       throw new HttpError(400, 'BAD_REQUEST', '缺少账号编号')
     }
     return { result: { hasData: await hasAccountData(opts.db, body.accountId) } }
+  })
+
+  app.post('/api/data/listBillAccountMappings', { preHandler: guard }, async (request) => {
+    const body = request.body as { datasetId?: unknown } | undefined
+    if (typeof body?.datasetId !== 'string' || !body.datasetId) {
+      throw new HttpError(400, 'BAD_REQUEST', '缺少数据表编号')
+    }
+    try {
+      return { result: await listBillAccountMappings(opts.db, body.datasetId) }
+    } catch (err) {
+      throw toServiceHttpError(err)
+    }
+  })
+
+  app.post('/api/data/saveBillAccountMapping', { preHandler: guard }, async (request) => {
+    const body = request.body as
+      | { datasetId?: unknown; accountId?: unknown; accountName?: unknown }
+      | undefined
+    if (
+      typeof body?.datasetId !== 'string' ||
+      typeof body?.accountId !== 'string' ||
+      typeof body?.accountName !== 'string'
+    ) {
+      throw new HttpError(400, 'BAD_REQUEST', '缺少账号映射参数')
+    }
+    try {
+      return {
+        result: await saveBillAccountMapping(
+          opts.db,
+          {
+            datasetId: body.datasetId,
+            accountId: body.accountId,
+            accountName: body.accountName,
+          },
+          opts.now ? opts.now() : new Date(),
+        ),
+      }
+    } catch (err) {
+      throw toServiceHttpError(err)
+    }
+  })
+
+  app.post('/api/data/removeBillAccountMapping', { preHandler: guard }, async (request) => {
+    const body = request.body as { datasetId?: unknown; accountId?: unknown } | undefined
+    if (typeof body?.datasetId !== 'string' || typeof body?.accountId !== 'string') {
+      throw new HttpError(400, 'BAD_REQUEST', '缺少账号映射参数')
+    }
+    try {
+      await removeBillAccountMapping(opts.db, {
+        datasetId: body.datasetId,
+        accountId: body.accountId,
+      })
+      return { result: null }
+    } catch (err) {
+      throw toServiceHttpError(err)
+    }
   })
 
   app.post('/api/data/datasets', { preHandler: guard }, async () => {

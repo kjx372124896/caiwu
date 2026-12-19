@@ -6,9 +6,15 @@ import { parseExportFields } from '../../core/collection/items/jstExportConfig'
 import type { CollectionRegistry } from '../../core/collection/registry'
 import { parseJsonRows } from '../../core/collection/rowParsing'
 import type { CollectionItem } from '../../core/collection/types'
+import { decodeAlipayBillBytes, parseAlipayBillCsv, type ParsedAlipayBill } from '../../core/imports/alipayBill'
+import {
+  getManualDataset,
+  MANUAL_BILL_ACCOUNT_NAME_COLUMN,
+} from '../../core/imports/manualDatasets'
 import { readSheetRows } from '../../core/imports/sheet'
 import type { PgDb } from '../db/pgDb'
 import { ValidationError } from '../httpError'
+import { getBillAccountMapping } from './accountMappings'
 import { assertSafePathSegment, PERIOD_RE, safeFileName } from './pathSafety'
 import { writeCollectionRows } from './tables'
 
@@ -137,22 +143,32 @@ async function parseRowsFromFile(
   throw new Error(`不支持的文件格式：${ext || '未知'}`)
 }
 
-export async function importRawFileAndIngest(
-  db: PgDb,
-  registry: CollectionRegistry,
-  input: {
-    sourceFile: string
-    fileName?: string
-    source: string
-    period: string
-    ownerType: 'account'
-    ownerId: string
-    ownerName: string
-    uploadUserId: string | null
-    params: Record<string, unknown>
-  },
-  deps: { dataDir: string; now?: () => Date; newId?: () => string },
-): Promise<IngestRawFileResult> {
+interface IngestResolvedItem {
+  id: string
+  tableName: string
+  tableTitle: string
+}
+
+interface IngestResolvedInput {
+  sourceFile: string
+  fileName?: string
+  source: string
+  period: string
+  ownerType: 'account'
+  ownerId: string
+  ownerName: string
+  uploadUserId: string | null
+}
+
+type ParseResolvedFile = (
+  filePath: string,
+  fileName: string,
+) => Promise<{
+  rows: Record<string, unknown>[]
+  parseErrors: { rowNumber?: number; message: string }[]
+}>
+
+function validateIngestInput(input: IngestResolvedInput): void {
   if (!PERIOD_RE.test(input.period)) {
     throw new ValidationError(`Invalid period "${input.period}": expected YYYY-MM`)
   }
@@ -168,13 +184,17 @@ export async function importRawFileAndIngest(
   }
   assertSafePathSegment(input.source, 'source')
   assertSafePathSegment(input.ownerId, 'ownerId')
+}
 
-  let item: CollectionItem
-  try {
-    item = registry.get(input.source)
-  } catch (err) {
-    throw new ValidationError(errorMessage(err))
-  }
+async function ingestResolvedFile(
+  db: PgDb,
+  item: IngestResolvedItem,
+  input: IngestResolvedInput,
+  deps: { dataDir: string; now?: () => Date; newId?: () => string },
+  parseFile: ParseResolvedFile,
+): Promise<IngestRawFileResult> {
+  validateIngestInput(input)
+
   const now = deps.now ?? (() => new Date())
   const newId = deps.newId ?? randomUUID
   const dataDir = deps.dataDir
@@ -269,11 +289,7 @@ export async function importRawFileAndIngest(
   let rows: Record<string, unknown>[] = []
   let parseErrors: { rowNumber?: number; message: string }[] = []
   try {
-    const parsed = await parseRowsFromFile(item, {
-      params: input.params,
-      filePath,
-      fileName: rawFile.path,
-    })
+    const parsed = await parseFile(filePath, rawFile.path)
     rows = parsed.rows
     parseErrors = parsed.parseErrors
   } catch (err) {
@@ -322,6 +338,82 @@ export async function importRawFileAndIngest(
       columnCount: 0,
     }
   }
+}
+
+export async function importRawFileAndIngest(
+  db: PgDb,
+  registry: CollectionRegistry,
+  input: {
+    sourceFile: string
+    fileName?: string
+    source: string
+    period: string
+    ownerType: 'account'
+    ownerId: string
+    ownerName: string
+    uploadUserId: string | null
+    params: Record<string, unknown>
+  },
+  deps: { dataDir: string; now?: () => Date; newId?: () => string },
+): Promise<IngestRawFileResult> {
+  validateIngestInput(input)
+  let item: CollectionItem
+  try {
+    item = registry.get(input.source)
+  } catch (err) {
+    throw new ValidationError(errorMessage(err))
+  }
+  return ingestResolvedFile(db, item, input, deps, (filePath, fileName) =>
+    parseRowsFromFile(item, { params: input.params, filePath, fileName }),
+  )
+}
+
+export async function importManualBillAndIngest(
+  db: PgDb,
+  input: {
+    sourceFile: string
+    fileName?: string
+    datasetId: string
+    uploadUserId: string | null
+  },
+  deps: { dataDir: string; now?: () => Date; newId?: () => string },
+): Promise<IngestRawFileResult> {
+  const dataset = getManualDataset(input.datasetId)
+  if (!dataset) throw new ValidationError(`未知的手动导入数据表：${String(input.datasetId)}`)
+  if (!input.sourceFile) throw new ValidationError('sourceFile is required')
+  let parsed: ParsedAlipayBill
+  try {
+    const bytes = await readFile(input.sourceFile)
+    parsed = parseAlipayBillCsv(decodeAlipayBillBytes(bytes), input.fileName)
+  } catch (err) {
+    throw new ValidationError(errorMessage(err))
+  }
+  const mapping = await getBillAccountMapping(db, dataset.id, parsed.accountId)
+  if (!mapping) {
+    throw new ValidationError(
+      `账单账号 ${parsed.accountId} 未配置账号映射，请先点击「账号映射」配置后再导入`,
+    )
+  }
+  const rows = parsed.rows.map((row) => ({
+    [MANUAL_BILL_ACCOUNT_NAME_COLUMN]: mapping.accountName,
+    ...row,
+  }))
+  return ingestResolvedFile(
+    db,
+    { id: dataset.id, tableName: dataset.tableName, tableTitle: dataset.title },
+    {
+      sourceFile: input.sourceFile,
+      fileName: input.fileName,
+      source: dataset.id,
+      period: parsed.period,
+      ownerType: 'account',
+      ownerId: parsed.accountId,
+      ownerName: mapping.accountName,
+      uploadUserId: input.uploadUserId,
+    },
+    deps,
+    async () => ({ rows, parseErrors: parsed.parseErrors }),
+  )
 }
 
 export async function hasAccountData(db: PgDb, accountId: string): Promise<boolean> {

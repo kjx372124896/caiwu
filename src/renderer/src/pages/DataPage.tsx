@@ -11,6 +11,8 @@ import type {
   CollectionRun,
 } from '../../../core/collection/runner'
 import ColumnSettings from '../components/ColumnSettings'
+import AccountMappingModal from '../components/AccountMappingModal'
+import ImportBillModal from '../components/ImportBillModal'
 import MonthPicker from '../components/MonthPicker'
 import { formatDateTime } from '../utils'
 
@@ -135,6 +137,8 @@ function DatasetsView(): JSX.Element {
   const [loading, setLoading] = useState(false)
   const [hiddenKeys, setHiddenKeys] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [importTarget, setImportTarget] = useState<DatasetDef | null>(null)
+  const [mappingTarget, setMappingTarget] = useState<DatasetDef | null>(null)
 
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
@@ -163,6 +167,31 @@ function DatasetsView(): JSX.Element {
         setError(errorMessage(err))
         setLoading(false)
       }
+    }
+  }
+
+  const reloadDatasets = async (preferId: string): Promise<void> => {
+    setError(null)
+    try {
+      const list = await window.workbench.data.datasets()
+      if (!mountedRef.current) return
+      setDatasets(list)
+      const target = list.find((dataset) => dataset.id === preferId) ?? list[0] ?? null
+      if (!target) {
+        setSelectedId(null)
+        setResult(null)
+        return
+      }
+      setSelectedId(target.id)
+      setPeriodInput('')
+      setKeywordInput('')
+      setAppliedPeriod('')
+      setAppliedKeyword('')
+      setOffset(0)
+      setHiddenKeys(loadHiddenColumnKeys(target.id, target.columns))
+      await runQuery(target, '', '', 0)
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err))
     }
   }
 
@@ -323,11 +352,31 @@ function DatasetsView(): JSX.Element {
                     {selected.columns.length} 个字段
                   </span>
                 </div>
-                <ColumnSettings
-                  columns={columns}
-                  visibleKeys={visibleColumnKeys}
-                  onChange={handleColumnSettingsChange}
-                />
+                <div className="dataset-panel-actions">
+                  {selected.manualImport && (
+                    <>
+                      <button
+                        type="button"
+                        className="ghost-button"
+                        onClick={() => setMappingTarget(selected)}
+                      >
+                        账号映射
+                      </button>
+                      <button
+                        type="button"
+                        className="primary-button"
+                        onClick={() => setImportTarget(selected)}
+                      >
+                        导入账单
+                      </button>
+                    </>
+                  )}
+                  <ColumnSettings
+                    columns={columns}
+                    visibleKeys={visibleColumnKeys}
+                    onChange={handleColumnSettingsChange}
+                  />
+                </div>
               </header>
 
               <form className="toolbar dataset-toolbar" onSubmit={handleSearch}>
@@ -500,6 +549,24 @@ function DatasetsView(): JSX.Element {
           )}
         </section>
       </div>
+      {importTarget && (
+        <ImportBillModal
+          dataset={importTarget}
+          onClose={() => setImportTarget(null)}
+          onImported={() => {
+            void reloadDatasets(importTarget.id)
+          }}
+        />
+      )}
+      {mappingTarget && (
+        <AccountMappingModal
+          dataset={mappingTarget}
+          onClose={() => setMappingTarget(null)}
+          onChanged={() => {
+            void reloadDatasets(mappingTarget.id)
+          }}
+        />
+      )}
     </>
   )
 }

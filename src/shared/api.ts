@@ -22,10 +22,11 @@ import type {
   DatasetQueryResult,
   RawFileInfo,
 } from '../core/data/datasets'
+import type { BillAccountMapping } from '../core/imports/accountMappings'
 import type { StatBinding, StatisticsBindings } from '../core/statistics/bindings'
 import type { Disposition, LatestStatRun } from '../core/statistics/runner'
 import type { StatItemInfo } from '../core/statistics/types'
-import type { AuthUser } from './serverApi'
+import type { AuthUser, IngestRawFileResult } from './serverApi'
 
 export interface WorkbenchApi {
   events: {
@@ -90,6 +91,21 @@ export interface WorkbenchApi {
     queryDataset(input: { datasetId: string } & DatasetQueryInput): Promise<DatasetQueryResult>
     listRawFiles(filter?: { period?: string; source?: string }): Promise<RawFileInfo[]>
     revealRawFile(id: string): Promise<void>
+    importManualBill(input: {
+      datasetId: string
+      fileName: string
+      bytes: Uint8Array
+    }): Promise<IngestRawFileResult>
+    listBillAccountMappings(datasetId: string): Promise<BillAccountMapping[]>
+    saveBillAccountMapping(input: {
+      datasetId: string
+      accountId: string
+      accountName: string
+    }): Promise<BillAccountMapping>
+    removeBillAccountMapping(input: {
+      datasetId: string
+      accountId: string
+    }): Promise<void>
   }
   statistics: {
     items(): Promise<StatItemInfo[]>

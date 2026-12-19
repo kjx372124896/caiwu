@@ -14,7 +14,7 @@ describe('server migrations', () => {
       [ctx.schema],
     )
     expect(tables.map((t) => t.table_name)).toEqual(
-      expect.arrayContaining(['数据库迁移记录', '用户', '登录会话', '原始文件', '采集数据表', '采集数据表列']),
+      expect.arrayContaining(['数据库迁移记录', '用户', '登录会话', '原始文件', '采集数据表', '采集数据表列', '支付宝账单账号映射']),
     )
     const cols = await ctx.db.queryRows<{ column_name: string }>(
       `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = '用户'`,
@@ -24,9 +24,9 @@ describe('server migrations', () => {
       expect.arrayContaining(['编号', '用户名', '显示名称', '密码哈希', '是否停用', '创建时间', '更新时间']),
     )
     const versions = await ctx.db.queryRows<{ 版本: number }>(`SELECT "版本" FROM "数据库迁移记录" ORDER BY "版本"`)
-    expect(versions.map((r) => Number(r.版本))).toEqual([1, 2])
+    expect(versions.map((r) => Number(r.版本))).toEqual([1, 2, 3])
     await runMigrations(ctx.db)
     const again = await ctx.db.queryRows<{ 版本: number }>(`SELECT "版本" FROM "数据库迁移记录"`)
-    expect(again).toHaveLength(2)
+    expect(again).toHaveLength(3)
   })
 })

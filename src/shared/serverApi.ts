@@ -4,6 +4,7 @@ import type {
   DatasetQueryResult,
   RawFileInfo,
 } from '../core/data/datasets'
+import type { BillAccountMapping } from '../core/imports/accountMappings'
 import type { StatResult } from '../core/statistics/types'
 
 export interface AuthUser {
@@ -46,6 +47,21 @@ export interface ServerApiClient {
   logout(): Promise<void>
   me(): Promise<AuthUser>
   ingestRawFile(input: IngestRawFileInput): Promise<IngestRawFileResult>
+  importManualBill(input: {
+    datasetId: string
+    filePath: string
+    fileName: string
+  }): Promise<IngestRawFileResult>
+  listBillAccountMappings(datasetId: string): Promise<BillAccountMapping[]>
+  saveBillAccountMapping(input: {
+    datasetId: string
+    accountId: string
+    accountName: string
+  }): Promise<BillAccountMapping>
+  removeBillAccountMapping(input: {
+    datasetId: string
+    accountId: string
+  }): Promise<void>
   downloadRawFile(id: string, destDir: string): Promise<string>
   datasets(): Promise<DatasetDef[]>
   queryDataset(input: { datasetId: string } & DatasetQueryInput): Promise<DatasetQueryResult>

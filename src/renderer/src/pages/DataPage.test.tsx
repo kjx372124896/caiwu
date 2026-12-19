@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import type {
   DatasetQueryResult,
   RawFileInfo,
 } from '../../../core/data/datasets'
+import type { BillAccountMapping } from '../../../core/imports/accountMappings'
 import type {
   CollectionBatch,
   CollectionBatchSummary,
@@ -113,6 +114,23 @@ function stubWorkbench() {
       queryDataset: vi.fn().mockResolvedValue(QUERY_RESULT),
       listRawFiles: vi.fn().mockResolvedValue(RAW_FILES),
       revealRawFile: vi.fn().mockResolvedValue(undefined),
+      importManualBill: vi.fn().mockResolvedValue({
+        rawFile: RAW_FILES[0],
+        parseStatus: 'done',
+        rowCount: 2,
+        parseErrors: [],
+        failure: null,
+        tableName: '店铺支付宝账单',
+        columnCount: 12,
+      }),
+      listBillAccountMappings: vi.fn().mockResolvedValue([]),
+      saveBillAccountMapping: vi.fn().mockResolvedValue({
+        datasetId: 'store-alipay-bill',
+        accountId: '2088',
+        accountName: '一号店',
+        updatedAt: '2026-12-19T00:00:00.000Z',
+      }),
+      removeBillAccountMapping: vi.fn().mockResolvedValue(undefined),
     },
     collection: {
       listBatches: vi.fn().mockResolvedValue(BATCH_SUMMARIES),
@@ -644,5 +662,258 @@ describe('DataPage', () => {
     render(<DataPage />)
 
     expect(await screen.findByRole('alert')).toHaveTextContent('数据库不可用')
+  })
+
+  it('imports manual Alipay bills from a modal with dropped and picked files', async () => {
+    const api = stubWorkbench()
+    const manual: DatasetDef = {
+      id: 'store-alipay-bill',
+      title: '店铺支付宝账单',
+      itemId: 'store-alipay-bill',
+      table: '店铺支付宝账单',
+      manualImport: true,
+      columns: [{ key: '账务流水号', label: '账务流水号', kind: 'text' }],
+    }
+    api.data.datasets.mockResolvedValue([DATASETS[0], manual])
+    api.data.queryDataset.mockResolvedValue({ columns: manual.columns, rows: [], total: 0 })
+    api.data.importManualBill.mockImplementation(async (input) => {
+      if (input.fileName.includes('bad')) {
+        return {
+          rawFile: { ...RAW_FILES[0], id: 'rf-bad', parseStatus: 'failed' },
+          parseStatus: 'failed',
+          rowCount: 0,
+          parseErrors: [],
+          failure: '解析失败：表头不正确',
+          tableName: '店铺支付宝账单',
+          columnCount: 0,
+        }
+      }
+      return {
+        rawFile: { ...RAW_FILES[0], id: 'rf-good', period: '2026-11', source: 'store-alipay-bill' },
+        parseStatus: 'done',
+        rowCount: 526,
+        parseErrors: [],
+        failure: null,
+        tableName: '店铺支付宝账单',
+        columnCount: 12,
+      }
+    })
+    const user = userEvent.setup()
+    render(<DataPage />)
+
+    await screen.findByRole('button', { name: /聚水潭订单明细/ })
+    await user.click(screen.getByRole('button', { name: /店铺支付宝账单/ }))
+    await screen.findByRole('heading', { name: '店铺支付宝账单' })
+    await waitFor(() => {
+      expect(api.data.queryDataset).toHaveBeenLastCalledWith(
+        expect.objectContaining({ datasetId: 'store-alipay-bill' }),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: '导入账单' }))
+    const dialog = await screen.findByRole('dialog', { name: '导入店铺支付宝账单' })
+    const good = new File([new Uint8Array([1, 2, 3])], '20886427316302000156_202611_账务明细_1.csv', {
+      type: 'text/csv',
+    })
+    const bad = new File([new Uint8Array([4, 5])], 'bad.csv', { type: 'text/csv' })
+    fireEvent.change(within(dialog).getByLabelText('选择账单文件'), {
+      target: { files: [good] },
+    })
+    fireEvent.drop(within(dialog).getByRole('button', { name: '拖入或选择账单文件' }), {
+      dataTransfer: { files: [bad] },
+    })
+
+    expect(within(dialog).getByText(good.name)).toBeInTheDocument()
+    expect(within(dialog).getByText(bad.name)).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: '开始导入' }))
+
+    expect(await within(dialog).findByText('导入成功：2026-11，写入 526 行')).toBeInTheDocument()
+    expect(
+      await within(dialog).findByText('导入失败：解析失败：表头不正确'),
+    ).toBeInTheDocument()
+    expect(api.data.importManualBill).toHaveBeenCalledTimes(2)
+    expect(api.data.importManualBill).toHaveBeenCalledWith(
+      expect.objectContaining({ datasetId: 'store-alipay-bill', fileName: good.name }),
+    )
+    expect(api.data.importManualBill.mock.calls[0][0].bytes).toBeInstanceOf(Uint8Array)
+    await waitFor(() => expect(api.data.datasets).toHaveBeenCalledTimes(2))
+    await waitFor(() => {
+      expect(api.data.queryDataset).toHaveBeenLastCalledWith(
+        expect.objectContaining({ datasetId: 'store-alipay-bill' }),
+      )
+    })
+
+    await user.click(within(dialog).getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('ignores non-CSV files dropped into the import modal', async () => {
+    const api = stubWorkbench()
+    const manual: DatasetDef = {
+      id: 'procurement-alipay-bill',
+      title: '采购支付宝账单',
+      itemId: 'procurement-alipay-bill',
+      table: '采购支付宝账单',
+      manualImport: true,
+      columns: [{ key: '账务流水号', label: '账务流水号', kind: 'text' }],
+    }
+    api.data.datasets.mockResolvedValue([manual])
+    api.data.queryDataset.mockResolvedValue({ columns: manual.columns, rows: [], total: 0 })
+    const user = userEvent.setup()
+    render(<DataPage />)
+    await screen.findByRole('heading', { name: '采购支付宝账单' })
+    await user.click(screen.getByRole('button', { name: '导入账单' }))
+    const dialog = await screen.findByRole('dialog', { name: '导入采购支付宝账单' })
+    fireEvent.drop(within(dialog).getByRole('button', { name: '拖入或选择账单文件' }), {
+      dataTransfer: { files: [new File(['x'], 'notes.txt', { type: 'text/plain' })] },
+    })
+    expect(within(dialog).getByText(/仅支持 .csv 文件/)).toBeInTheDocument()
+    expect(within(dialog).queryByText('notes.txt')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '开始导入' })).toBeDisabled()
+  })
+
+  it('shows the account mapping button before import only for manual bill tables', async () => {
+    const api = stubWorkbench()
+    const manual: DatasetDef = {
+      id: 'store-alipay-bill',
+      title: '店铺支付宝账单',
+      itemId: 'store-alipay-bill',
+      table: '店铺支付宝账单',
+      manualImport: true,
+      columns: [{ key: '账号名称', label: '账号名称', kind: 'text' }],
+    }
+    api.data.datasets.mockResolvedValue([DATASETS[0], manual])
+    api.data.queryDataset.mockResolvedValue({ columns: manual.columns, rows: [], total: 0 })
+    const user = userEvent.setup()
+    render(<DataPage />)
+    await screen.findByRole('heading', { name: '聚水潭订单明细' })
+    expect(screen.queryByRole('button', { name: '账号映射' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /店铺支付宝账单/ }))
+    await screen.findByRole('heading', { name: '店铺支付宝账单' })
+    const mappingButton = screen.getByRole('button', { name: '账号映射' })
+    const importButton = screen.getByRole('button', { name: '导入账单' })
+    expect(
+      mappingButton.compareDocumentPosition(importButton) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
+  it('configures account mappings in a modal for the selected bill table', async () => {
+    const api = stubWorkbench()
+    const manual: DatasetDef = {
+      id: 'store-alipay-bill',
+      title: '店铺支付宝账单',
+      itemId: 'store-alipay-bill',
+      table: '店铺支付宝账单',
+      manualImport: true,
+      columns: [{ key: '账号名称', label: '账号名称', kind: 'text' }],
+    }
+    api.data.datasets.mockResolvedValue([manual])
+    api.data.queryDataset.mockResolvedValue({ columns: manual.columns, rows: [], total: 0 })
+    const accountId = '20889805834192210156'
+    const mappings: BillAccountMapping[] = []
+    api.data.listBillAccountMappings.mockImplementation(async () => [...mappings])
+    api.data.saveBillAccountMapping.mockImplementation(async (input) => {
+      const saved: BillAccountMapping = {
+        datasetId: input.datasetId,
+        accountId: input.accountId,
+        accountName: input.accountName,
+        updatedAt: '2026-12-19T00:00:00.000Z',
+      }
+      const existing = mappings.find((item) => item.accountId === input.accountId)
+      if (existing) Object.assign(existing, saved)
+      else mappings.push(saved)
+      return saved
+    })
+    api.data.removeBillAccountMapping.mockImplementation(async (input) => {
+      const index = mappings.findIndex((item) => item.accountId === input.accountId)
+      if (index >= 0) mappings.splice(index, 1)
+    })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const user = userEvent.setup()
+    render(<DataPage />)
+
+    await screen.findByRole('heading', { name: '店铺支付宝账单' })
+    await user.click(screen.getByRole('button', { name: '账号映射' }))
+    const dialog = await screen.findByRole('dialog', { name: '账号映射 - 店铺支付宝账单' })
+    expect(api.data.listBillAccountMappings).toHaveBeenCalledWith('store-alipay-bill')
+
+    await user.type(within(dialog).getByLabelText('支付宝账号'), accountId)
+    await user.type(within(dialog).getByLabelText('账号名称'), '一号店')
+    await user.click(within(dialog).getByRole('button', { name: '添加映射' }))
+
+    await waitFor(() => {
+      expect(api.data.saveBillAccountMapping).toHaveBeenCalledWith({
+        datasetId: 'store-alipay-bill',
+        accountId,
+        accountName: '一号店',
+      })
+    })
+    expect(await within(dialog).findByText(accountId)).toBeInTheDocument()
+    expect(within(dialog).getByText('一号店')).toBeInTheDocument()
+    await waitFor(() => expect(api.data.datasets).toHaveBeenCalledTimes(2))
+
+    await user.click(within(dialog).getByRole('button', { name: '修改' }))
+    expect(within(dialog).getByLabelText('支付宝账号')).toBeDisabled()
+    const nameInput = within(dialog).getByLabelText('账号名称')
+    await user.clear(nameInput)
+    await user.type(nameInput, '一号店改')
+    await user.click(within(dialog).getByRole('button', { name: '保存修改' }))
+    await waitFor(() => {
+      expect(api.data.saveBillAccountMapping).toHaveBeenLastCalledWith({
+        datasetId: 'store-alipay-bill',
+        accountId,
+        accountName: '一号店改',
+      })
+    })
+    expect(await within(dialog).findByText('一号店改')).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: '删除' }))
+    await waitFor(() => {
+      expect(api.data.removeBillAccountMapping).toHaveBeenCalledWith({
+        datasetId: 'store-alipay-bill',
+        accountId,
+      })
+    })
+    await waitFor(() => {
+      expect(within(dialog).queryByText(accountId)).not.toBeInTheDocument()
+    })
+
+    await user.click(within(dialog).getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('shows the unmapped account error from the server in the import modal', async () => {
+    const api = stubWorkbench()
+    const manual: DatasetDef = {
+      id: 'store-alipay-bill',
+      title: '店铺支付宝账单',
+      itemId: 'store-alipay-bill',
+      table: '店铺支付宝账单',
+      manualImport: true,
+      columns: [{ key: '账号名称', label: '账号名称', kind: 'text' }],
+    }
+    api.data.datasets.mockResolvedValue([manual])
+    api.data.queryDataset.mockResolvedValue({ columns: manual.columns, rows: [], total: 0 })
+    api.data.importManualBill.mockRejectedValue(
+      new Error(
+        '账单账号 20880000000000000001 未配置账号映射，请先点击「账号映射」配置后再导入',
+      ),
+    )
+    const user = userEvent.setup()
+    render(<DataPage />)
+    await screen.findByRole('heading', { name: '店铺支付宝账单' })
+    await user.click(screen.getByRole('button', { name: '导入账单' }))
+    const dialog = await screen.findByRole('dialog', { name: '导入店铺支付宝账单' })
+    fireEvent.change(within(dialog).getByLabelText('选择账单文件'), {
+      target: { files: [new File(['x'], 'bill.csv', { type: 'text/csv' })] },
+    })
+    await user.click(within(dialog).getByRole('button', { name: '开始导入' }))
+    expect(
+      await within(dialog).findByText(
+        '导入失败：账单账号 20880000000000000001 未配置账号映射，请先点击「账号映射」配置后再导入',
+      ),
+    ).toBeInTheDocument()
   })
 })

@@ -6,7 +6,7 @@ import { createCollectionRegistry } from '../registry'
 import { parseResultMarker } from '../runtime'
 import type { ScriptContext } from '../types'
 import { alibabaOrdersItem } from './alibabaOrders'
-import { BUILTIN_COLLECTION_ITEMS, jstOrdersItem } from './index'
+import { BUILTIN_COLLECTION_ITEMS, jstOrdersItem, storeAccountBalanceItem } from './index'
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
@@ -192,13 +192,22 @@ describe('alibabaOrdersItem metadata', () => {
   })
 
   it('builds a parseable script for the 1688 order list export flow', () => {
-    expect(BUILTIN_COLLECTION_ITEMS).toEqual([jstOrdersItem, alibabaOrdersItem])
+    expect(BUILTIN_COLLECTION_ITEMS).toEqual([
+      jstOrdersItem,
+      alibabaOrdersItem,
+      storeAccountBalanceItem,
+    ])
     const items = createCollectionRegistry()
     for (const item of BUILTIN_COLLECTION_ITEMS) items.register(item)
-    expect(items.list().map((item) => item.id)).toEqual(['jst-orders', 'alibaba-orders'])
+    expect(items.list().map((item) => item.id)).toEqual([
+      'jst-orders',
+      'alibaba-orders',
+      'store-account-balance',
+    ])
     expect(items.listInfo().map((info) => info.tableName)).toEqual([
       '聚水潭订单明细',
       '阿里巴巴订单明细',
+      '店铺账号余额',
     ])
 
     const script = alibabaOrdersItem.buildScript(makeCtx())

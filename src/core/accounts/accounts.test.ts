@@ -230,7 +230,31 @@ describe('account service – create', () => {
     expect(h.categories.list()).toHaveLength(1)
   })
 
-  it('uses 分类+名称 as both the directory and display name, adding a suffix only for duplicates', async () => {
+  it('reuses an existing local EGO profile instead of creating a suffixed duplicate', async () => {
+    const h = setup()
+    const existing = join(h.root, '聚水潭一号')
+    mkdirSync(existing)
+    writeFileSync(join(existing, 'Preferences'), '{"profile":{"name":"聚水潭一号"}}')
+    h.ego.profiles = [{ id: '聚水潭一号', name: '聚水潭一号', isDefault: false }]
+    const openProfile = vi.fn().mockResolvedValue(undefined)
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: {
+        listProfiles: async () => h.ego.profiles,
+      },
+      profileBrowser: { openProfile, removeProfile: removeTestProfile },
+    })
+
+    const account = await svc.create({ categoryName: '聚水潭', name: '一号' })
+
+    expect(account.profileDirName).toBe('聚水潭一号')
+    expect(account.loginStatus).toBe('ready')
+    expect(openProfile).not.toHaveBeenCalled()
+    expect(readdirSync(h.root)).toEqual(['聚水潭一号'])
+    expect(existsSync(join(existing, 'Preferences'))).toBe(true)
+  })
+
+  it('rejects creating an account whose profile directory is already used by another account', async () => {
     const h = setup()
     const openProfile = vi.fn().mockResolvedValue(undefined)
     const svc = createAccountService(h.db, {
@@ -239,13 +263,39 @@ describe('account service – create', () => {
       profileBrowser: { openProfile, removeProfile: removeTestProfile },
     })
     const first = await svc.create({ categoryName: '聚水潭', name: '一号' })
-    const second = await svc.create({ categoryName: '聚水潭', name: '一号' })
     expect(first.profileDirName).toBe('聚水潭一号')
-    expect(second.profileDirName).toBe('聚水潭一号 (2)')
-    expect(existsSync(join(h.root, first.profileDirName))).toBe(true)
-    expect(existsSync(join(h.root, second.profileDirName))).toBe(true)
-    expect(openProfile).toHaveBeenCalledWith(h.root, '聚水潭一号', { displayName: '聚水潭一号' })
-    expect(openProfile).toHaveBeenCalledWith(h.root, '聚水潭一号 (2)', { displayName: '聚水潭一号' })
+
+    await expect(svc.create({ categoryName: '聚水潭', name: '一号' })).rejects.toThrow(
+      '账号已存在：聚水潭一号',
+    )
+    expect(readdirSync(h.root)).toEqual(['聚水潭一号'])
+    expect(openProfile).toHaveBeenCalledTimes(1)
+    expect(h.svc.list()).toHaveLength(1)
+  })
+
+  it('does not delete a reused local profile when account creation fails', async () => {
+    const h = setup()
+    const existing = join(h.root, '聚水潭一号')
+    mkdirSync(existing)
+    h.ego.profiles = [{ id: '聚水潭一号', name: '聚水潭一号', isDefault: false }]
+    const failingDb = new Proxy(h.db, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (sql.includes('UPDATE accounts SET login_status')) throw new Error('db write failed')
+            return target.prepare(sql)
+          }
+        }
+        const value = Reflect.get(target, prop, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const svc = h.makeService({ db: failingDb as unknown as Db })
+
+    await expect(svc.create({ categoryName: '聚水潭', name: '一号' })).rejects.toThrow('db write failed')
+    expect(existsSync(existing)).toBe(true)
+    expect(readdirSync(h.root)).toEqual(['聚水潭一号'])
+    expect(h.svc.list()).toEqual([])
   })
 
   it('does not overwrite an existing unregistered folder when choosing a directory name', async () => {

@@ -68,11 +68,25 @@ describe('workbench data delegation', () => {
     const queryDataset = vi.fn().mockResolvedValue({ columns: [], rows: [], total: 0 })
     const listRawFiles = vi.fn().mockResolvedValue([])
     const downloadRawFile = vi.fn().mockImplementation(async (id: string, destDir: string) => join(destDir, `${id}.json`))
+    const importManualBill = vi.fn().mockResolvedValue({ rowCount: 2 })
+    const mapping = {
+      datasetId: 'store-alipay-bill',
+      accountId: '2088',
+      accountName: '一号店',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+    }
+    const listBillAccountMappings = vi.fn().mockResolvedValue([mapping])
+    const saveBillAccountMapping = vi.fn().mockResolvedValue(mapping)
+    const removeBillAccountMapping = vi.fn().mockResolvedValue(undefined)
     const factory = vi.fn((opts: { baseUrl: string; token: string | null }) => ({
       datasets,
       queryDataset,
       listRawFiles,
       downloadRawFile,
+      importManualBill,
+      listBillAccountMappings,
+      saveBillAccountMapping,
+      removeBillAccountMapping,
       health: async () => ({ ok: true, version: '1' }),
       login: async () => ({ token: 't', expiresAt: '', user: { id: 'u', username: 'admin', displayName: '管理员' } }),
       logout: async () => {},
@@ -95,6 +109,17 @@ describe('workbench data delegation', () => {
     const revealed = await app.data.revealRawFile('rf-1')
     expect(downloadRawFile).toHaveBeenCalledWith('rf-1', join(dataDir, 'raw-cache', 'rf-1'))
     expect(revealed).toBe(join(dataDir, 'raw-cache', 'rf-1', 'rf-1.json'))
+    const manualInput = { datasetId: 'store-alipay-bill', filePath: 'C:/tmp/bill.csv', fileName: 'bill.csv' }
+    await app.data.importManualBill(manualInput)
+    expect(importManualBill).toHaveBeenCalledWith(manualInput)
+    expect(await app.data.listBillAccountMappings('store-alipay-bill')).toEqual([mapping])
+    expect(listBillAccountMappings).toHaveBeenCalledWith('store-alipay-bill')
+    const saveInput = { datasetId: 'store-alipay-bill', accountId: '2088', accountName: '一号店' }
+    expect(await app.data.saveBillAccountMapping(saveInput)).toEqual(mapping)
+    expect(saveBillAccountMapping).toHaveBeenCalledWith(saveInput)
+    const removeInput = { datasetId: 'store-alipay-bill', accountId: '2088' }
+    await expect(app.data.removeBillAccountMapping(removeInput)).resolves.toBeUndefined()
+    expect(removeBillAccountMapping).toHaveBeenCalledWith(removeInput)
   })
 
   it('throws a login error when not logged in', async () => {
@@ -105,5 +130,19 @@ describe('workbench data delegation', () => {
     )
     await expect(app.data.listRawFiles()).rejects.toThrow('未登录，请先连接服务端')
     await expect(app.data.revealRawFile('rf-1')).rejects.toThrow('未登录，请先连接服务端')
+    await expect(app.data.importManualBill({ datasetId: 'store-alipay-bill', filePath: 'a', fileName: 'a.csv' })).rejects.toThrow('未登录，请先连接服务端')
+    await expect(app.data.listBillAccountMappings('store-alipay-bill')).rejects.toThrow(
+      '未登录，请先连接服务端',
+    )
+    await expect(
+      app.data.saveBillAccountMapping({
+        datasetId: 'store-alipay-bill',
+        accountId: '2088',
+        accountName: '一号店',
+      }),
+    ).rejects.toThrow('未登录，请先连接服务端')
+    await expect(
+      app.data.removeBillAccountMapping({ datasetId: 'store-alipay-bill', accountId: '2088' }),
+    ).rejects.toThrow('未登录，请先连接服务端')
   })
 })

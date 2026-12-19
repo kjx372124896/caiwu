@@ -203,4 +203,86 @@ describe('ServerApiClient', () => {
     expect(path2).toBe(resolve(join(dir, 'two', 'rf-2.bin')))
     expect(existsSync(path2)).toBe(true)
   })
+
+  it('uploads manual bill imports as multipart FormData', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wb-client-manual-'))
+    tempDirs.push(dir)
+    const filePath = join(dir, 'bill.csv')
+    writeFileSync(filePath, 'a,b', 'utf8')
+    const bodyResult = {
+      rawFile: {
+        id: 'rf-2', path: 'raw/2026-11/store-alipay-bill/account-2088/x.csv', sha256: 'h',
+        source: 'store-alipay-bill', period: '2026-11', ownerType: 'account',
+        ownerId: '20886427316302000156', ownerName: '20886427316302000156', batchId: 'b2',
+        isCurrent: true, parseStatus: 'done', importedAt: '2026-12-19T00:00:00.000Z',
+      },
+      parseStatus: 'done', rowCount: 2, parseErrors: [], failure: null,
+      tableName: '店铺支付宝账单', columnCount: 12,
+    }
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ result: bodyResult }))
+    const client = createServerApiClient({
+      baseUrl: 'http://srv',
+      token: 't',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    const result = await client.importManualBill({
+      datasetId: 'store-alipay-bill',
+      filePath,
+      fileName: '20886427316302000156_202611_账务明细_1.csv',
+    })
+    expect(result).toEqual(bodyResult)
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('http://srv/api/manual-imports')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer t' })
+    const form = init.body as FormData
+    expect(form.get('datasetId')).toBe('store-alipay-bill')
+    expect(form.get('fileName')).toBe('20886427316302000156_202611_账务明细_1.csv')
+    expect(form.get('file')).toBeInstanceOf(Blob)
+  })
+
+  it('manages bill account mappings through JSON routes', async () => {
+    const mapping = {
+      datasetId: 'store-alipay-bill',
+      accountId: '20886427316302000156',
+      accountName: '一号店',
+      updatedAt: '2026-12-19T00:00:00.000Z',
+    }
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ result: [mapping] }))
+      .mockResolvedValueOnce(jsonResponse({ result: mapping }))
+      .mockResolvedValueOnce(jsonResponse({ result: null }))
+    const client = createServerApiClient({
+      baseUrl: 'http://srv',
+      token: 't',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    await expect(client.listBillAccountMappings('store-alipay-bill')).resolves.toEqual([mapping])
+    const saveInput = {
+      datasetId: 'store-alipay-bill',
+      accountId: '20886427316302000156',
+      accountName: '一号店',
+    }
+    await expect(client.saveBillAccountMapping(saveInput)).resolves.toEqual(mapping)
+    const removeInput = { datasetId: 'store-alipay-bill', accountId: '20886427316302000156' }
+    await expect(client.removeBillAccountMapping(removeInput)).resolves.toBeUndefined()
+
+    const calls = fetchImpl.mock.calls as Array<[string, RequestInit]>
+    expect(calls.map(([url]) => url)).toEqual([
+      'http://srv/api/data/listBillAccountMappings',
+      'http://srv/api/data/saveBillAccountMapping',
+      'http://srv/api/data/removeBillAccountMapping',
+    ])
+    expect(calls.every(([, init]) => init.method === 'POST')).toBe(true)
+    expect(
+      calls.every(
+        ([, init]) =>
+          (init.headers as Record<string, string>).Authorization === 'Bearer t',
+      ),
+    ).toBe(true)
+    expect(JSON.parse(String(calls[0][1].body))).toEqual({ datasetId: 'store-alipay-bill' })
+    expect(JSON.parse(String(calls[1][1].body))).toEqual(saveInput)
+    expect(JSON.parse(String(calls[2][1].body))).toEqual(removeInput)
+  })
 })

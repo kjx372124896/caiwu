@@ -1,5 +1,6 @@
 import type { PgDb } from '../db/pgDb'
 import { quoteIdent } from '../db/pgDb'
+import { BUILTIN_MANUAL_DATASETS, getManualDataset } from '../../core/imports/manualDatasets'
 import { ValidationError } from '../httpError'
 import { listRawFiles } from './rawFiles'
 import type { RawFileRecord } from './rawFiles'
@@ -17,6 +18,8 @@ export interface DatasetDef {
   itemId: string
   table: string
   columns: DatasetColumn[]
+  manualImport?: boolean
+  description?: string
 }
 
 export interface DatasetQueryInput {
@@ -51,17 +54,41 @@ function normalizeOffset(offset: number | undefined): number {
 
 export async function listServerDatasets(db: PgDb): Promise<DatasetDef[]> {
   const tables = await listCollectionTables(db)
-  return tables.map((meta) => ({
-    id: meta.itemId,
-    title: meta.title,
-    itemId: meta.itemId,
-    table: meta.tableName,
-    columns: meta.columns.map((column) => ({
-      key: column.原始表头,
-      label: column.原始表头,
-      kind: 'text' as const,
-    })),
-  }))
+  const manualById = new Map(BUILTIN_MANUAL_DATASETS.map((dataset) => [dataset.id, dataset]))
+  const out: DatasetDef[] = tables.map((meta) => {
+    const manual = manualById.get(meta.itemId)
+    return {
+      id: meta.itemId,
+      title: meta.title,
+      itemId: meta.itemId,
+      table: meta.tableName,
+      columns: meta.columns.map((column) => ({
+        key: column.原始表头,
+        label: column.原始表头,
+        kind: 'text' as const,
+      })),
+      manualImport: Boolean(manual),
+      ...(manual ? { description: manual.description } : {}),
+    }
+  })
+  const present = new Set(out.map((dataset) => dataset.id))
+  for (const dataset of BUILTIN_MANUAL_DATASETS) {
+    if (present.has(dataset.id)) continue
+    out.push({
+      id: dataset.id,
+      title: dataset.title,
+      itemId: dataset.id,
+      table: dataset.tableName,
+      columns: dataset.columns.map((column) => ({
+        key: column,
+        label: column,
+        kind: 'text' as const,
+      })),
+      manualImport: true,
+      description: dataset.description,
+    })
+  }
+  return out
 }
 
 export async function listServerRawFiles(
@@ -76,7 +103,21 @@ export async function queryServerDataset(
   input: { datasetId: string } & DatasetQueryInput,
 ): Promise<DatasetQueryResult> {
   const meta = await getCollectionTableMeta(db, input.datasetId)
-  if (!meta) throw new ValidationError(`数据表不存在：${input.datasetId}`)
+  if (!meta) {
+    const manual = getManualDataset(input.datasetId)
+    if (manual) {
+      return {
+        columns: manual.columns.map((column) => ({
+          key: column,
+          label: column,
+          kind: 'text' as const,
+        })),
+        rows: [],
+        total: 0,
+      }
+    }
+    throw new ValidationError(`数据表不存在：${input.datasetId}`)
+  }
 
   const columns: DatasetColumn[] = meta.columns.map((column) => ({
     key: column.原始表头,

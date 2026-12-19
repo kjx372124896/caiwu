@@ -15,6 +15,8 @@ export interface DatasetDef {
   itemId: string
   table: string
   columns: DatasetColumn[]
+  manualImport?: boolean
+  description?: string
 }
 
 export interface DatasetQueryInput {

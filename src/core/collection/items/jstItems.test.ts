@@ -928,17 +928,23 @@ describe('jstOrdersPure helpers', () => {
 })
 
 describe('built-in collection items', () => {
-  it('exports and registers the jst-orders and alibaba-orders items', () => {
+  it('exports and registers the built-in collection items', () => {
     expect(BUILTIN_COLLECTION_ITEMS.map((item) => item.id)).toEqual([
       'jst-orders',
       'alibaba-orders',
+      'store-account-balance',
     ])
     const items = createCollectionRegistry()
     for (const item of BUILTIN_COLLECTION_ITEMS) items.register(item)
-    expect(items.list().map((item) => item.id)).toEqual(['jst-orders', 'alibaba-orders'])
+    expect(items.list().map((item) => item.id)).toEqual([
+      'jst-orders',
+      'alibaba-orders',
+      'store-account-balance',
+    ])
     expect(items.listInfo().map((info) => info.tableName)).toEqual([
       '聚水潭订单明细',
       '阿里巴巴订单明细',
+      '店铺账号余额',
     ])
     expect(() => items.get('jst-refunds')).toThrow('未注册的采集项：jst-refunds')
   })
