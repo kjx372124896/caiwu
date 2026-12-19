@@ -9,6 +9,11 @@ type ChannelTree = {
 // Single source of truth for IPC channel names, shared by main/ipc.ts and preload/index.ts.
 // The mapped type makes the compiler reject any missing/renamed domain or method.
 export const CHANNELS = {
+  auth: {
+    status: 'wb:auth:status',
+    login: 'wb:auth:login',
+    logout: 'wb:auth:logout'
+  },
   settings: {
     getProfileRoot: 'wb:settings:getProfileRoot',
     setProfileRoot: 'wb:settings:setProfileRoot'
@@ -36,6 +41,7 @@ export const CHANNELS = {
     list: 'wb:accounts:list',
     create: 'wb:accounts:create',
     rename: 'wb:accounts:rename',
+    setDefaultLoginUrl: 'wb:accounts:setDefaultLoginUrl',
     updateFields: 'wb:accounts:updateFields',
     setLinks: 'wb:accounts:setLinks',
     refreshLoginStatus: 'wb:accounts:refreshLoginStatus',
@@ -47,6 +53,8 @@ export const CHANNELS = {
     bindings: 'wb:collection:bindings',
     saveBinding: 'wb:collection:saveBinding',
     run: 'wb:collection:run',
+    runItem: 'wb:collection:runItem',
+    latestRuns: 'wb:collection:latestRuns',
     getBatch: 'wb:collection:getBatch',
     listBatches: 'wb:collection:listBatches',
     retryRun: 'wb:collection:retryRun',

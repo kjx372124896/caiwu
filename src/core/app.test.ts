@@ -1,36 +1,25 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import ExcelJS from 'exceljs'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
 import { openDatabase } from './db/database'
 import type { EgoCli, EgoProfile } from './profiles/egoCli'
 
-async function writeXlsx(file: string, rows: (string | number | null)[][]): Promise<void> {
-  const wb = new ExcelJS.Workbook()
-  const ws = wb.addWorksheet('Sheet1')
-  for (const row of rows) ws.addRow(row)
-  await wb.xlsx.writeFile(file)
-}
-
 async function fakeRunScript(item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> {
-  const file = join(ctx.outDir, 'report.xlsx')
+  const file = join(ctx.outDir, 'report.json')
   if (item.id === 'jst-orders') {
-    await writeXlsx(file, [
-      ['店铺', '订单编号', '订单日期', '实付金额', '支出'],
-      ['联调店', 'A1', '2026-11-01', 100, 10],
-    ])
-  } else if (item.id === 'jst-refunds') {
-    await writeXlsx(file, [
-      ['店铺', '订单编号', '订单日期', '实付金额'],
-      ['联调店', 'X999', '2026-11-03', 5],
-    ])
+    writeFileSync(
+      file,
+      JSON.stringify([
+        { 店铺: '联调店', 内部订单号: 2450750, 订单日期: '2026-11-01 10:00:00', 金额: 12.5, 备注: null },
+      ]),
+    )
   } else {
     return { status: 'failed', message: `unexpected item ${item.id}`, downloads: [] }
   }
-  return { status: 'ok', downloads: [{ path: file, name: 'report.xlsx' }] }
+  return { status: 'ok', downloads: [{ path: file, name: 'report.json' }] }
 }
 
 describe('workbench app', () => {
@@ -42,7 +31,14 @@ describe('workbench app', () => {
   type AppOptions = Parameters<typeof createWorkbenchApp>[0]
 
   const openApp = (overrides: Partial<AppOptions> = {}): WorkbenchApp => {
-    const app = createWorkbenchApp({ dataDir, defaultProfileRoot: defaultRoot, ...overrides })
+    const app = createWorkbenchApp({
+      dataDir, defaultProfileRoot: defaultRoot,
+      profileBrowser: {
+        openProfile: async () => {},
+        removeProfile: async (root, dir) => { rmSync(join(root, dir), { recursive: true, force: true }) },
+      },
+      ...overrides,
+    })
     apps.push(app)
     return app
   }
@@ -90,13 +86,19 @@ describe('workbench app', () => {
 
   it('delegates category, field, relation and account management', async () => {
     const app = openApp({ ego: { listProfiles: async () => [] } })
+    const seeded = app.categories.list()
+    expect(seeded.map((c) => c.name)).toEqual(['聚水潭', '店铺账号', '采购支付宝', '阿里巴巴'])
+    expect(seeded.every((c) => c.isBuiltin)).toBe(true)
 
-    const catA = app.categories.create({ name: '聚水潭', profilePrefix: 'jst' })
+    const catA = seeded.find((c) => c.name === '聚水潭')!
     const catB = app.categories.create({ name: '店铺支付宝' })
-    expect(app.categories.list().map((c) => c.id)).toEqual([catA.id, catB.id])
+    expect(catB.isBuiltin).toBe(false)
+    expect(app.categories.list().map((c) => c.id)).toEqual([...seeded.map((c) => c.id), catB.id])
     app.categories.rename(catB.id, '支付宝')
     app.categories.updateProfilePrefix(catB.id, 'alipay')
-    expect(app.categories.list()[1]).toMatchObject({ name: '支付宝', profilePrefix: 'alipay' })
+    expect(app.categories.list().find((c) => c.id === catB.id)).toMatchObject({
+      name: '支付宝', profilePrefix: 'alipay',
+    })
 
     const field = app.categoryFields.create(catA.id, { key: 'shop_id', label: '店铺ID' })
     expect(app.categoryFields.listByCategory(catA.id)).toEqual([field])
@@ -134,14 +136,87 @@ describe('workbench app', () => {
     expect(app.accounts.get(a.id).fields).toEqual({ shop_id: 'S2' })
 
     app.accounts.setLinks(a.id, rel.id, [])
-    app.accounts.remove(b.id)
-    app.accounts.remove(a.id)
+    await app.accounts.remove(b.id)
+    await app.accounts.remove(a.id)
     app.categoryFields.remove(field.id)
     expect(app.categoryFields.listByCategory(catA.id)).toEqual([])
     app.relations.remove(rel.id)
-    app.categories.remove(catA.id)
+    expect(() => app.categories.remove(catA.id)).toThrow('内置分类不能删除')
     app.categories.remove(catB.id)
-    expect(app.categories.list()).toEqual([])
+    expect(app.categories.list().map((c) => c.name)).toEqual([
+      '聚水潭', '店铺账号', '采购支付宝', '阿里巴巴',
+    ])
+  })
+
+  it('blocks collection changes and reopening during native deletion, then unlocks after failure', async () => {
+    let release!: () => void
+    let started!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    const app = openApp({
+      ego: { listProfiles: async () => [] },
+      profileBrowser: {
+        openProfile: async () => {},
+        removeProfile: async () => { started(); await pending; throw new Error('native refused') },
+      },
+    })
+    const account = await app.accounts.create({ categoryName: '聚水潭', name: '测试账号' })
+    const binding = {
+      categoryId: account.categoryId, accountIds: [account.id], enabled: true,
+      params: app.collection.bindings().find((b) => b.itemId === 'jst-orders')!.params,
+    }
+    const deletion = app.accounts.remove(account.id)
+    const failedDeletion = expect(deletion).rejects.toThrow('native refused')
+    await entered
+    try {
+      expect(() => app.collection.saveBinding('jst-orders', binding)).toThrow('账号正在删除')
+      await expect(app.collection.run({ period: '2026-11' })).rejects.toThrow('账号正在删除')
+      await expect(app.collection.runItem('jst-orders', { period: '2026-11' })).rejects.toThrow(
+        '账号正在删除',
+      )
+      await expect(app.collection.retryRun('unused')).rejects.toThrow('账号正在删除')
+      await expect(app.accounts.openEnv(account.id)).rejects.toThrow('账号正在删除')
+      await expect(app.accounts.remove(account.id)).rejects.toThrow('账号正在删除')
+    } finally {
+      release()
+      await failedDeletion
+    }
+    expect(app.accounts.get(account.id)).toEqual(account)
+    expect(app.collection.saveBinding('jst-orders', binding).accountIds).toEqual([account.id])
+  })
+
+  it('waits for in-flight collection before invoking native profile removal', async () => {
+    let finishCollection!: (result: ScriptResult) => void
+    let started!: () => void
+    let profileRemoved = false
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    const pending = new Promise<ScriptResult>((resolve) => { finishCollection = resolve })
+    const app = openApp({
+      ego: { listProfiles: async () => [] },
+      runScript: async () => { started(); return pending },
+      profileBrowser: {
+        openProfile: async () => {},
+        removeProfile: async () => { profileRemoved = true },
+      },
+    })
+    const account = await app.accounts.create({ categoryName: '聚水潭', name: '测试账号' })
+    app.collection.saveBinding('jst-orders', {
+      categoryId: account.categoryId, accountIds: [], enabled: true,
+      params: app.collection.bindings().find((b) => b.itemId === 'jst-orders')!.params,
+    })
+    await app.collection.run({ period: '2026-11' })
+    await entered
+    const deletion = app.accounts.remove(account.id)
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect(profileRemoved).toBe(false)
+      expect(app.accounts.get(account.id).id).toBe(account.id)
+    } finally {
+      finishCollection({ status: 'failed', message: 'No download', downloads: [] })
+      await deletion
+    }
+    expect(profileRemoved).toBe(true)
+    expect(app.accounts.list()).toEqual([])
   })
 
   it('passes through accounts.refreshLoginStatus to the ego profile list', async () => {
@@ -149,7 +224,7 @@ describe('workbench app', () => {
     const ego: EgoCli = { listProfiles: async () => profiles }
     const app = openApp({ ego })
 
-    const cat = app.categories.create({ name: '聚水潭', profilePrefix: 'jst' })
+    const cat = app.categories.list().find((c) => c.name === '聚水潭')!
     const account = await app.accounts.create({ categoryId: cat.id, name: '联调账号' })
     expect(account.loginStatus).toBe('pending_login')
 
@@ -159,46 +234,34 @@ describe('workbench app', () => {
     expect(app.accounts.list()[0].loginStatus).toBe('ready')
   })
 
-  it('wires collection, datasets, statistics and exceptions end to end', async () => {
+  it('wires collection, dynamic data tables and raw files end to end', async () => {
     const app = openApp({ ego: { listProfiles: async () => [] }, runScript: fakeRunScript })
 
-    const jstCat = app.categories.create({ name: '聚水潭', profilePrefix: 'jst' })
-    const storeCat = app.categories.create({ name: '店铺', profilePrefix: 'store' })
-    const alipayCat = app.categories.create({ name: '店铺支付宝', profilePrefix: 'alipay' })
-    const relation = app.relations.create({
-      name: '店铺支付宝',
-      fromCategoryId: storeCat.id,
-      toCategoryId: alipayCat.id,
-      fromCardinality: 'one',
-      toCardinality: 'one',
-    })
-    expect(relation.fromCategoryId).toBe(storeCat.id)
-
+    const categories = app.categories.list()
+    const jstCat = categories.find((c) => c.name === '聚水潭')!
     const jstAccount = await app.accounts.create({ categoryId: jstCat.id, name: '聚水潭联调账号' })
-    const storeAccount = await app.accounts.create({ categoryId: storeCat.id, name: '联调店' })
     expect(jstAccount.loginStatus).toBe('pending_login')
-    expect(storeAccount.loginStatus).toBe('pending_login')
 
-    expect(app.collection.items().map((i) => i.id)).toEqual(['jst-orders', 'jst-refunds'])
-    const initialBindings = app.collection.bindings()
-    const ordersDefault = initialBindings.find((b) => b.itemId === 'jst-orders')!.params
-    const refundsDefault = initialBindings.find((b) => b.itemId === 'jst-refunds')!.params
+    expect(app.collection.items().map((i) => i.id)).toEqual(['jst-orders', 'alibaba-orders'])
+    expect(app.collection.items().map((i) => [i.tableName, i.tableTitle])).toEqual([
+      ['聚水潭订单明细', '聚水潭订单明细'],
+      ['阿里巴巴订单明细', '阿里巴巴订单明细'],
+    ])
+    expect(app.collection.latestRuns()).toEqual({ 'jst-orders': null, 'alibaba-orders': null })
+    expect(app.data.datasets()).toEqual([])
 
     const savedOrders = app.collection.saveBinding('jst-orders', {
       categoryId: jstCat.id,
       accountIds: [],
-      params: { ...ordersDefault, expenseColumn: '支出' },
+      params: {},
       enabled: true,
     })
     expect(savedOrders).toMatchObject({ itemId: 'jst-orders', categoryId: jstCat.id, enabled: true })
-    app.collection.saveBinding('jst-refunds', {
-      categoryId: jstCat.id,
-      accountIds: [],
-      params: refundsDefault,
-      enabled: false,
-    })
+    await expect(
+      app.collection.runItem('jst-refunds', { period: '2026-11' }),
+    ).rejects.toThrow('未注册的采集项：jst-refunds')
 
-    const first = await app.collection.run({ period: '2026-11' })
+    const first = await app.collection.runItem('jst-orders', { period: '2026-11' })
     await app.collection.whenIdle()
     const firstBatch = app.collection.getBatch(first.batchId)
     expect(firstBatch.period).toBe('2026-11')
@@ -208,29 +271,63 @@ describe('workbench app', () => {
       status: 'success',
       accountId: jstAccount.id,
       accountName: jstAccount.name,
+      rowCounts: { 'jst-orders': 1 },
     })
+    expect(app.collection.latestRuns()['jst-orders']?.status).toBe('success')
     expect(app.collection.listBatches()).toHaveLength(1)
     expect(app.collection.listBatches(1)[0].id).toBe(first.batchId)
 
-    expect(app.data.datasets().map((d) => d.id)).toEqual(['jst-orders', 'jst-refunds'])
+    expect(app.data.datasets().map((d) => d.id)).toEqual(['jst-orders'])
+    expect(app.data.datasets()[0]).toMatchObject({
+      id: 'jst-orders',
+      title: '聚水潭订单明细',
+      itemId: 'jst-orders',
+      table: 'jst_orders_data',
+      columns: [
+        { key: '店铺', label: '店铺', kind: 'text' },
+        { key: '内部订单号', label: '内部订单号', kind: 'text' },
+        { key: '订单日期', label: '订单日期', kind: 'text' },
+        { key: '金额', label: '金额', kind: 'text' },
+        { key: '备注', label: '备注', kind: 'text' },
+      ],
+    })
     const ordersResult = app.data.queryDataset({ datasetId: 'jst-orders', period: '2026-11' })
     expect(ordersResult.total).toBe(1)
-    expect(ordersResult.rows).toHaveLength(1)
-    expect(ordersResult.rows[0]).toMatchObject({
-      store_name: '联调店',
-      order_no: 'A1',
-      amount_cents: 10000,
-      expense_cents: 1000,
+    expect(ordersResult.rows[0]).toEqual({
+      店铺: '联调店',
+      内部订单号: 2450750,
+      订单日期: '2026-11-01 10:00:00',
+      金额: 12.5,
+      备注: null,
     })
-    expect(() => app.data.queryDataset({ datasetId: 'nope' })).toThrow('未注册的数据集：nope')
+    expect(() => app.data.queryDataset({ datasetId: 'nope' })).toThrow('数据表不存在：nope')
+    expect(app.data.queryDataset({ datasetId: 'jst-orders', keyword: '联调' }).total).toBe(1)
+    expect(app.data.queryDataset({ datasetId: 'jst-orders', keyword: '不存在' }).total).toBe(0)
 
     const rawFiles = app.data.listRawFiles({ period: '2026-11' })
     expect(rawFiles).toHaveLength(1)
     expect(rawFiles[0].source).toBe('jst-orders')
     expect(rawFiles[0].ownerId).toBe(jstAccount.id)
     expect(rawFiles[0].ownerName).toBe(jstAccount.name)
+    expect(rawFiles[0].parseStatus).toBe('done')
     expect(app.data.revealRawFile(rawFiles[0].id)).toBe(resolve(rawFiles[0].path))
     expect(() => app.data.revealRawFile('missing')).toThrow('原始文件不存在：missing')
+  })
+
+  it('wires statistics runs and exception dispositions over the legacy fixed tables', async () => {
+    const app = openApp({ ego: { listProfiles: async () => [] } })
+    const categories = app.categories.list()
+    const storeCat = categories.find((c) => c.name === '店铺账号')!
+    const alipayCat = categories.find((c) => c.name === '采购支付宝')!
+    const relation = app.relations.create({
+      name: '店铺支付宝',
+      fromCategoryId: storeCat.id,
+      toCategoryId: alipayCat.id,
+      fromCardinality: 'one',
+      toCardinality: 'one',
+    })
+    expect(relation.fromCategoryId).toBe(storeCat.id)
+    const storeAccount = await app.accounts.create({ categoryId: storeCat.id, name: '联调店' })
 
     expect(app.statistics.items().map((i) => i.id)).toEqual(['store-sales-expense'])
     const statBindings = app.statistics.bindings()
@@ -254,6 +351,31 @@ describe('workbench app', () => {
     })
     expect(savedStat.storeCategoryId).toBe(storeCat.id)
 
+    const seedDb = openDatabase(join(dataDir, 'data.db'))
+    const t = '2026-12-18T00:00:00.000Z'
+    seedDb
+      .prepare(
+        `INSERT INTO raw_files
+           (id, path, sha256, source, period, owner_type, owner_id, batch_id, is_current, parse_status, imported_at)
+         VALUES ('rf-stat', 'C:/x.xlsx', 'sha', 'jst-orders', '2026-11', 'account', ?, 'b', 1, 'done', ?)`,
+      )
+      .run(storeAccount.id, t)
+    seedDb
+      .prepare(
+        `INSERT INTO jst_orders
+           (raw_file_id, account_id, period, store_name, order_no, biz_date, amount_cents, expense_cents, raw_json)
+         VALUES ('rf-stat', ?, '2026-11', '联调店', 'A1', '2026-11-01', 10000, 1000, '{}')`,
+      )
+      .run(storeAccount.id)
+    seedDb
+      .prepare(
+        `INSERT INTO jst_refunds
+           (raw_file_id, account_id, period, store_name, order_no, biz_date, amount_cents, raw_json)
+         VALUES ('rf-stat', ?, '2026-11', '联调店', 'X999', '2026-11-03', 500, '{}')`,
+      )
+      .run(storeAccount.id)
+    seedDb.close()
+
     await expect(app.statistics.run({ period: '2026-13' })).rejects.toThrow('无效的账期：2026-13')
     expect(app.statistics.latest('store-sales-expense', '2026-13')).toBeNull()
 
@@ -267,32 +389,6 @@ describe('workbench app', () => {
     expect(metric(latest, 'sales_cents')).toBe(10000)
     expect(metric(latest, 'expense_cents')).toBe(1000)
     expect(metric(latest, 'net_cents')).toBe(9000)
-    expect(latest.exceptions).toEqual([])
-
-    // Second collection run enables refunds: refund for X999 has no matching order -> orphan_refund exception.
-    app.collection.saveBinding('jst-refunds', {
-      categoryId: jstCat.id,
-      accountIds: [],
-      params: refundsDefault,
-      enabled: true,
-    })
-    const second = await app.collection.run({ period: '2026-11' })
-    await app.collection.whenIdle()
-    const secondBatch = app.collection.getBatch(second.batchId)
-    expect(secondBatch.runs.map((r) => [r.itemId, r.status])).toEqual([
-      ['jst-orders', 'success'],
-      ['jst-refunds', 'success'],
-    ])
-    const refundsResult = app.data.queryDataset({ datasetId: 'jst-refunds', period: '2026-11' })
-    expect(refundsResult.total).toBe(1)
-    expect(refundsResult.rows[0]).toMatchObject({
-      store_name: '联调店',
-      order_no: 'X999',
-      amount_cents: 500,
-    })
-
-    await app.statistics.run({ period: '2026-11' })
-    latest = app.statistics.latest('store-sales-expense', '2026-11')!
     expect(latest.exceptions).toHaveLength(1)
     const exception = latest.exceptions[0]
     expect(exception).toMatchObject({
@@ -303,9 +399,6 @@ describe('workbench app', () => {
       amountCents: 500,
       disposition: 'pending',
     })
-    expect(metric(latest, 'sales_cents')).toBe(10000)
-    expect(metric(latest, 'expense_cents')).toBe(1000)
-    expect(metric(latest, 'net_cents')).toBe(9000)
 
     app.exceptions.setDisposition(exception.id, {
       disposition: 'handled',
@@ -314,9 +407,11 @@ describe('workbench app', () => {
     })
     latest = app.statistics.latest('store-sales-expense', '2026-11')!
     const updated = latest.exceptions.find((e) => e.id === exception.id)!
-    expect(updated.disposition).toBe('handled')
-    expect(updated.note).toBe('已核对')
-    expect(updated.handledBy).toBe('财务')
+    expect(updated).toMatchObject({
+      disposition: 'handled',
+      note: '已核对',
+      handledBy: '财务',
+    })
     expect(updated.handledAt).not.toBeNull()
     expect(() => app.exceptions.setDisposition(999999, { disposition: 'ignored' })).toThrow(
       '异常记录不存在：999999',
@@ -325,7 +420,7 @@ describe('workbench app', () => {
 
   it('records a failed run and continues when stored statistics binding params are invalid', async () => {
     const app = openApp({ ego: { listProfiles: async () => [] } })
-    const storeCat = app.categories.create({ name: '店铺', profilePrefix: 'store' })
+    const storeCat = app.categories.list().find((c) => c.name === '店铺账号')!
     await app.accounts.create({ categoryId: storeCat.id, name: '联调店' })
     app.statistics.saveBinding('store-sales-expense', {
       storeCategoryId: storeCat.id,
@@ -362,23 +457,17 @@ describe('workbench app', () => {
 
   it('delegates collection.retryRun and collection.cancelBatch', async () => {
     const app = openApp({ ego: { listProfiles: async () => [] }, runScript: fakeRunScript })
-    const cat = app.categories.create({ name: '聚水潭', profilePrefix: 'jst' })
+    const cat = app.categories.list().find((c) => c.name === '聚水潭')!
     await app.accounts.create({ categoryId: cat.id, name: '账号' })
     const defaults = app.collection.bindings().find((b) => b.itemId === 'jst-orders')!.params
     app.collection.saveBinding('jst-orders', {
       categoryId: cat.id,
       accountIds: [],
-      params: { ...defaults, expenseColumn: '支出' },
+      params: defaults,
       enabled: true,
     })
-    app.collection.saveBinding('jst-refunds', {
-      categoryId: null,
-      accountIds: [],
-      params: {},
-      enabled: false,
-    })
 
-    const { batchId } = await app.collection.run({ period: '2026-12' })
+    const { batchId } = await app.collection.runItem('jst-orders', { period: '2026-12' })
     await app.collection.whenIdle()
     const batch = app.collection.getBatch(batchId)
     expect(batch.runs).toHaveLength(1)

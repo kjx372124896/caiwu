@@ -9,6 +9,7 @@ import { CHANNELS } from '../shared/channels'
 import { registerIpc, type IpcExtras } from './ipc'
 
 const EXPECTED_TREE: Record<string, string[]> = {
+  auth: ['status', 'login', 'logout'],
   settings: ['getProfileRoot', 'setProfileRoot'],
   categories: ['list', 'create', 'rename', 'updateProfilePrefix', 'remove'],
   categoryFields: ['listByCategory', 'create', 'update', 'remove'],
@@ -17,6 +18,7 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'list',
     'create',
     'rename',
+    'setDefaultLoginUrl',
     'updateFields',
     'setLinks',
     'refreshLoginStatus',
@@ -28,6 +30,8 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'bindings',
     'saveBinding',
     'run',
+    'runItem',
+    'latestRuns',
     'getBatch',
     'listBatches',
     'retryRun',
@@ -54,7 +58,7 @@ describe('ipc channels', () => {
 
     const channels = leafChannels()
     expect(new Set(channels).size).toBe(channels.length)
-    expect(channels).toHaveLength(41)
+    expect(channels).toHaveLength(47)
 
     const tree = CHANNELS as unknown as Record<string, Record<string, string>>
     for (const [domain, methods] of Object.entries(tree)) {
@@ -72,7 +76,9 @@ describe('registerIpc', () => {
   let defaultRoot: string
   let app: WorkbenchApp
   let handlers: Map<string, (event: unknown, ...args: unknown[]) => unknown>
-  let openPath: ReturnType<typeof vi.fn<IpcExtras['openPath']>>
+  const openProfile = vi.fn<
+    (root: string, dirName: string, options?: { displayName?: string; startUrl?: string }) => Promise<void>
+  >()
   let showItemInFolder: ReturnType<typeof vi.fn<IpcExtras['showItemInFolder']>>
 
   const call = async (channel: string, ...args: unknown[]): Promise<unknown> => {
@@ -89,16 +95,20 @@ describe('registerIpc', () => {
       dataDir,
       defaultProfileRoot: defaultRoot,
       ego: { listProfiles: async () => [] },
+      profileBrowser: {
+        openProfile,
+        removeProfile: async (root, dir) => { rmSync(join(root, dir), { recursive: true, force: true }) },
+      },
     })
     handlers = new Map()
-    openPath = vi.fn<IpcExtras['openPath']>(async () => {})
+    openProfile.mockReset().mockResolvedValue(undefined)
     showItemInFolder = vi.fn<IpcExtras['showItemInFolder']>(() => {})
     const fakeIpc = {
       handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => {
         handlers.set(channel, listener)
       },
     }
-    registerIpc(fakeIpc as unknown as Pick<IpcMain, 'handle'>, app, { openPath, showItemInFolder })
+    registerIpc(fakeIpc as unknown as Pick<IpcMain, 'handle'>, app, { showItemInFolder })
   })
 
   afterEach(() => {
@@ -112,25 +122,34 @@ describe('registerIpc', () => {
     expect(handlers.size).toBe(channels.length)
   })
 
-  it('forwards calls to app services and extras.openPath', async () => {
+  it('forwards calls to app services and opens the account browser profile', async () => {
     expect(await call(CHANNELS.settings.getProfileRoot)).toBe(defaultRoot)
     const otherRoot = join(base, 'custom-ego')
     await call(CHANNELS.settings.setProfileRoot, otherRoot)
     expect(app.settings.getProfileRoot()).toBe(resolve(otherRoot))
 
-    const category = (await call(CHANNELS.categories.create, {
-      name: '聚水潭',
-      profilePrefix: 'jst',
-    })) as { id: string; name: string }
-    expect(category.name).toBe('聚水潭')
-    expect(((await call(CHANNELS.categories.list)) as { id: string }[]).map((c) => c.id)).toEqual([
-      category.id,
-    ])
-
-    const secondCategory = (await call(CHANNELS.categories.create, {
-      name: '店铺支付宝',
-      profilePrefix: 'alipay',
-    })) as { id: string }
+    const builtIns = (await call(CHANNELS.categories.list)) as {
+      id: string
+      name: string
+      isBuiltin: boolean
+    }[]
+    expect(builtIns.map((c) => c.name)).toEqual(['聚水潭', '店铺账号', '采购支付宝', '阿里巴巴'])
+    expect(builtIns.every((c) => c.isBuiltin)).toBe(true)
+    const category = builtIns.find((c) => c.name === '聚水潭')!
+    const secondCategory = builtIns.find((c) => c.name === '店铺账号')!
+    const customCategory = (await call(CHANNELS.categories.create, {
+      name: '联调自建分类',
+      profilePrefix: 'custom',
+    })) as { id: string; name: string; isBuiltin: boolean }
+    expect(customCategory.isBuiltin).toBe(false)
+    expect(((await call(CHANNELS.categories.list)) as { name: string }[]).map((c) => c.name)).toContain(
+      '联调自建分类',
+    )
+    await call(CHANNELS.categories.remove, customCategory.id)
+    await expect(call(CHANNELS.categories.remove, category.id)).rejects.toThrow('内置分类不能删除')
+    expect(((await call(CHANNELS.categories.list)) as { id: string }[]).map((c) => c.id)).toEqual(
+      builtIns.map((c) => c.id),
+    )
     const relation = (await call(CHANNELS.relations.create, {
       name: '绑定支付宝',
       fromCategoryId: category.id,
@@ -157,22 +176,33 @@ describe('registerIpc', () => {
     expect(account.profileDirName).toBeTruthy()
 
     await call(CHANNELS.accounts.openEnv, account.id)
-    expect(openPath).toHaveBeenCalledTimes(1)
-    expect(openPath).toHaveBeenCalledWith(
-      join(app.settings.getProfileRoot(), account.profileDirName),
+    expect(openProfile).toHaveBeenCalledTimes(2) // Creation initializes the profile; opening uses it again.
+    expect(openProfile).toHaveBeenLastCalledWith(app.settings.getProfileRoot(), account.profileDirName)
+
+    const loginUrl = 'https://myseller.taobao.com/home.htm'
+    await call(CHANNELS.accounts.setDefaultLoginUrl, account.id, loginUrl)
+    expect(((await call(CHANNELS.accounts.list)) as { id: string; defaultLoginUrl: string }[])
+      .find((item) => item.id === account.id)?.defaultLoginUrl).toBe(loginUrl)
+    await call(CHANNELS.accounts.openEnv, account.id)
+    expect(openProfile).toHaveBeenLastCalledWith(
+      app.settings.getProfileRoot(), account.profileDirName, { startUrl: loginUrl },
     )
 
     expect(((await call(CHANNELS.collection.items)) as { id: string }[]).map((i) => i.id)).toEqual([
       'jst-orders',
-      'jst-refunds',
+      'alibaba-orders',
     ])
     expect(((await call(CHANNELS.statistics.items)) as { id: string }[]).map((i) => i.id)).toEqual([
       'store-sales-expense',
     ])
-    expect(((await call(CHANNELS.data.datasets)) as { id: string }[]).map((d) => d.id)).toEqual([
-      'jst-orders',
-      'jst-refunds',
-    ])
+    expect(await call(CHANNELS.data.datasets)).toEqual([])
+    expect(await call(CHANNELS.collection.latestRuns)).toEqual({
+      'jst-orders': null,
+      'alibaba-orders': null,
+    })
+    await expect(
+      call(CHANNELS.collection.runItem, 'jst-orders', { period: '2026-11' }),
+    ).rejects.toThrow('请先配置账号分类')
     expect(await call(CHANNELS.collection.listBatches)).toEqual([])
     expect(await call(CHANNELS.data.listRawFiles)).toEqual([])
     expect(await call(CHANNELS.statistics.latest, 'store-sales-expense', '2026-11')).toBeNull()
@@ -184,6 +214,24 @@ describe('registerIpc', () => {
         params: {},
       }),
     ).rejects.toThrow('分类不存在：missing')
+  })
+
+  it('creates accounts through IPC with a typed category and exposes that category for collection bindings', async () => {
+    const account = (await call(CHANNELS.accounts.create, {
+      categoryName: ' 聚水潭 ', name: '一号',
+    })) as { id: string; categoryId: string }
+    expect(await call(CHANNELS.categories.list)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: account.categoryId, name: '聚水潭', isBuiltin: true }),
+    ]))
+    expect(await call(CHANNELS.accounts.list, { categoryId: account.categoryId })).toEqual([
+      expect.objectContaining({ id: account.id, name: '一号' }),
+    ])
+    await call(CHANNELS.collection.saveBinding, 'jst-orders', {
+      categoryId: account.categoryId, accountIds: [account.id], enabled: true, params: {},
+    })
+    expect(await call(CHANNELS.collection.bindings)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ itemId: 'jst-orders', categoryId: account.categoryId, accountIds: [account.id] }),
+    ]))
   })
 
   it('reveals a raw file in its folder with the validated resolved path', async () => {

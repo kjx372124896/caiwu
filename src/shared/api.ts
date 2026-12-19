@@ -12,6 +12,7 @@ import type {
   CollectionBatch,
   CollectionBatchSummary,
   CollectionBinding,
+  CollectionRun,
   CollectionRunner,
 } from '../core/collection/runner'
 import type { CollectionItemInfo } from '../core/collection/types'
@@ -24,8 +25,14 @@ import type {
 import type { StatBinding, StatisticsBindings } from '../core/statistics/bindings'
 import type { Disposition, LatestStatRun } from '../core/statistics/runner'
 import type { StatItemInfo } from '../core/statistics/types'
+import type { AuthUser } from './serverApi'
 
 export interface WorkbenchApi {
+  auth: {
+    status(): Promise<{ serverUrl: string; loggedIn: boolean; user: AuthUser | null }>
+    login(input: { serverUrl?: string; username: string; password: string }): Promise<AuthUser>
+    logout(): Promise<void>
+  }
   settings: {
     getProfileRoot(): Promise<string>
     setProfileRoot(p: string): Promise<void>
@@ -53,6 +60,7 @@ export interface WorkbenchApi {
     list(filter?: { categoryId?: string }): Promise<Account[]>
     create(input: Parameters<AccountService['create']>[0]): Promise<Account>
     rename(id: string, name: string): Promise<void>
+    setDefaultLoginUrl(id: string, url: string): Promise<void>
     updateFields(id: string, fields: Record<string, string>): Promise<void>
     setLinks(accountId: string, relationId: string, toAccountIds: string[]): Promise<void>
     refreshLoginStatus(id: string): Promise<LoginStatus>
@@ -67,6 +75,8 @@ export interface WorkbenchApi {
       input: Parameters<CollectionRunner['saveBinding']>[1],
     ): Promise<CollectionBinding>
     run(input: { period: string }): Promise<{ batchId: string }>
+    runItem(itemId: string, input: { period: string }): Promise<{ batchId: string }>
+    latestRuns(): Promise<Record<string, CollectionRun | null>>
     getBatch(batchId: string): Promise<CollectionBatch>
     listBatches(limit?: number): Promise<CollectionBatchSummary[]>
     retryRun(runId: string): Promise<{ runId: string }>

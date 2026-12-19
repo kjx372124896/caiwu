@@ -1,10 +1,8 @@
-import { join } from 'node:path'
 import type { IpcMain } from 'electron'
 import type { WorkbenchApp } from '../core/app'
 import { CHANNELS } from '../shared/channels'
 
 export interface IpcExtras {
-  openPath(p: string): Promise<void>
   showItemInFolder(p: string): void
 }
 
@@ -16,6 +14,13 @@ export function registerIpc(
   const handle = <A extends unknown[], R>(channel: string, fn: (...args: A) => R): void => {
     ipcMain.handle(channel, (_event, ...args: unknown[]) => fn(...(args as A)))
   }
+
+  handle(CHANNELS.auth.status, () => app.auth.status())
+  handle(
+    CHANNELS.auth.login,
+    (input: Parameters<WorkbenchApp['auth']['login']>[0]) => app.auth.login(input)
+  )
+  handle(CHANNELS.auth.logout, () => app.auth.logout())
 
   handle(CHANNELS.settings.getProfileRoot, () => app.settings.getProfileRoot())
   handle(CHANNELS.settings.setProfileRoot, (p: string) => app.settings.setProfileRoot(p))
@@ -61,6 +66,9 @@ export function registerIpc(
     app.accounts.create(input)
   )
   handle(CHANNELS.accounts.rename, (id: string, name: string) => app.accounts.rename(id, name))
+  handle(CHANNELS.accounts.setDefaultLoginUrl, (id: string, url: string) =>
+    app.accounts.setDefaultLoginUrl(id, url)
+  )
   handle(CHANNELS.accounts.updateFields, (id: string, fields: Record<string, string>) =>
     app.accounts.updateFields(id, fields)
   )
@@ -73,10 +81,7 @@ export function registerIpc(
     app.accounts.refreshLoginStatus(id)
   )
   handle(CHANNELS.accounts.remove, (id: string) => app.accounts.remove(id))
-  handle(CHANNELS.accounts.openEnv, async (id: string) => {
-    const account = app.accounts.get(id)
-    await extras.openPath(join(app.settings.getProfileRoot(), account.profileDirName))
-  })
+  handle(CHANNELS.accounts.openEnv, (id: string) => app.accounts.openEnv(id))
 
   handle(CHANNELS.collection.items, () => app.collection.items())
   handle(CHANNELS.collection.bindings, () => app.collection.bindings())
@@ -86,6 +91,11 @@ export function registerIpc(
       app.collection.saveBinding(itemId, input)
   )
   handle(CHANNELS.collection.run, (input: { period: string }) => app.collection.run(input))
+  handle(
+    CHANNELS.collection.runItem,
+    (itemId: string, input: { period: string }) => app.collection.runItem(itemId, input)
+  )
+  handle(CHANNELS.collection.latestRuns, () => app.collection.latestRuns())
   handle(CHANNELS.collection.getBatch, (batchId: string) => app.collection.getBatch(batchId))
   handle(CHANNELS.collection.listBatches, (limit?: number) => app.collection.listBatches(limit))
   handle(CHANNELS.collection.retryRun, (runId: string) => app.collection.retryRun(runId))

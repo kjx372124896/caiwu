@@ -9,12 +9,13 @@ import {
 } from './accounts/accounts'
 import {
   createCategoryService,
+  seedBuiltInCategories,
   type Category,
   type CategoryField,
   type CategoryRelation,
   type CategoryService,
 } from './accounts/categories'
-import { BUILTIN_COLLECTION_ITEMS, BUILTIN_DATASETS } from './collection/items/index'
+import { BUILTIN_COLLECTION_ITEMS } from './collection/items/index'
 import { createCollectionRegistry } from './collection/registry'
 import { runEgoScript } from './collection/runtime'
 import {
@@ -22,6 +23,7 @@ import {
   type CollectionBatch,
   type CollectionBatchSummary,
   type CollectionBinding,
+  type CollectionRun,
   type CollectionRunner,
 } from './collection/runner'
 import type {
@@ -31,17 +33,20 @@ import type {
   ScriptResult,
 } from './collection/types'
 import {
-  createDatasetRegistry,
   getRawFilePath,
+  listCollectionDatasets,
   listRawFiles,
   queryDataset as runDatasetQuery,
-  type DatasetDef,
   type DatasetQueryInput,
   type DatasetQueryResult,
   type RawFileInfo,
 } from './data/datasets'
 import { migrate, openDatabase } from './db/database'
+import { createServerApiClient } from './server/client'
+import { readLocalConfig, writeLocalConfig, type TokenStore } from './settings/localConfig'
+import type { AuthUser, ServerApiClient } from '../shared/serverApi'
 import { createEgoCli, type EgoCli } from './profiles/egoCli'
+import { createProfileBrowser, type ProfileBrowser } from './profiles/profileBrowser'
 import {
   createStatisticsBindings,
   type StatBinding,
@@ -61,6 +66,11 @@ import type { StatItemInfo } from './statistics/types'
 const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 
 export interface WorkbenchApp {
+  auth: {
+    status(): Promise<{ serverUrl: string; loggedIn: boolean; user: AuthUser | null }>
+    login(input: { serverUrl?: string; username: string; password: string }): Promise<AuthUser>
+    logout(): Promise<void>
+  }
   settings: {
     getProfileRoot(): string
     setProfileRoot(path: string): void
@@ -92,10 +102,12 @@ export interface WorkbenchApp {
     get(id: string): Account
     create(input: Parameters<AccountService['create']>[0]): Promise<Account>
     rename(id: string, name: string): void
+    setDefaultLoginUrl(id: string, url: string): void
     updateFields(id: string, fields: Record<string, string>): void
     setLinks(accountId: string, relationId: string, toAccountIds: string[]): void
     refreshLoginStatus(id: string): Promise<LoginStatus>
-    remove(id: string): void
+    openEnv(id: string): Promise<void>
+    remove(id: string): Promise<void>
   }
   collection: {
     items(): CollectionItemInfo[]
@@ -105,6 +117,8 @@ export interface WorkbenchApp {
       input: Parameters<CollectionRunner['saveBinding']>[1],
     ): CollectionBinding
     run(input: { period: string }): Promise<{ batchId: string }>
+    runItem(itemId: string, input: { period: string }): Promise<{ batchId: string }>
+    latestRuns(): Record<string, CollectionRun | null>
     getBatch(batchId: string): CollectionBatch
     listBatches(limit?: number): CollectionBatchSummary[]
     retryRun(runId: string): Promise<{ runId: string }>
@@ -113,7 +127,7 @@ export interface WorkbenchApp {
     whenIdle(): Promise<void>
   }
   data: {
-    datasets(): DatasetDef[]
+    datasets(): ReturnType<typeof listCollectionDatasets>
     queryDataset(input: { datasetId: string } & DatasetQueryInput): DatasetQueryResult
     listRawFiles(filter?: { period?: string; source?: string }): RawFileInfo[]
     /** Returns the validated absolute path of a raw file on disk (Electron-free). */
@@ -143,9 +157,16 @@ export function createWorkbenchApp(options: {
   dataDir: string
   defaultProfileRoot: string
   ego?: EgoCli
+  profileBrowser?: ProfileBrowser
   runScript?: (item: CollectionItem, ctx: ScriptContext) => Promise<ScriptResult>
   now?: () => Date
   newId?: () => string
+  tokenStore?: TokenStore
+  serverClientFactory?: (opts: {
+    baseUrl: string
+    token: string | null
+    onUnauthorized: () => void
+  }) => ServerApiClient
 }): WorkbenchApp {
   const { dataDir, defaultProfileRoot } = options
   const now = options.now ?? (() => new Date())
@@ -155,13 +176,44 @@ export function createWorkbenchApp(options: {
   mkdirSync(dataDir, { recursive: true })
   const db = openDatabase(join(dataDir, 'data.db'))
   migrate(db)
+  seedBuiltInCategories(db, { now })
+
+  const configPath = join(dataDir, 'config.json')
+  const memoryToken: { value: string | null } = { value: null }
+  const tokenStore: TokenStore = options.tokenStore ?? {
+    get: () => memoryToken.value,
+    set: (token) => {
+      memoryToken.value = token
+    },
+  }
+  const createClient =
+    options.serverClientFactory ??
+    ((opts: { baseUrl: string; token: string | null; onUnauthorized: () => void }) =>
+      createServerApiClient(opts))
+
+  let activeClient: ServerApiClient | null = null
+  let activeUser: AuthUser | null = null
+  const clearAuth = (): void => {
+    activeClient = null
+    activeUser = null
+    try {
+      tokenStore.set(null)
+    } catch {
+      // Best effort while clearing state after an unauthorized response.
+    }
+  }
+  const getServerClient = (): ServerApiClient => {
+    if (activeClient) return activeClient
+    const serverUrl = readLocalConfig(configPath)?.serverUrl ?? ''
+    const token = tokenStore.get()
+    if (!serverUrl || !token) throw new Error('未登录，请先连接服务端')
+    activeClient = createClient({ baseUrl: serverUrl, token, onUnauthorized: clearAuth })
+    return activeClient
+  }
 
   const getProfileRoot = (): string => {
-    const row = db.prepare("SELECT value FROM settings WHERE key = 'profile_root'").get() as
-      | { value: string }
-      | undefined
-    if (row) return row.value
-    db.prepare("INSERT INTO settings (key, value) VALUES ('profile_root', ?)").run(defaultProfileRoot)
+    const config = readLocalConfig(configPath)
+    if (config?.profileRoot) return config.profileRoot
     return defaultProfileRoot
   }
 
@@ -170,20 +222,73 @@ export function createWorkbenchApp(options: {
     if (!trimmed) throw new Error('环境根目录不能为空')
     const resolved = resolve(trimmed)
     mkdirSync(resolved, { recursive: true })
-    db.prepare(
-      `INSERT INTO settings (key, value) VALUES ('profile_root', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-    ).run(resolved)
+    const config = readLocalConfig(configPath) ?? { serverUrl: '', profileRoot: defaultProfileRoot }
+    writeLocalConfig(configPath, { ...config, profileRoot: resolved })
+  }
+
+  const auth: WorkbenchApp['auth'] = {
+    async status() {
+      const serverUrl = readLocalConfig(configPath)?.serverUrl ?? ''
+      const token = tokenStore.get()
+      if (!serverUrl || !token) {
+        activeClient = null
+        activeUser = null
+        return { serverUrl, loggedIn: false, user: null }
+      }
+      try {
+        const user = await getServerClient().me()
+        activeUser = user
+        return { serverUrl, loggedIn: true, user }
+      } catch {
+        clearAuth()
+        return { serverUrl, loggedIn: false, user: null }
+      }
+    },
+    async login(input) {
+      const rawUrl = (input.serverUrl ?? readLocalConfig(configPath)?.serverUrl ?? '')
+        .trim()
+        .replace(/\/+$/, '')
+      let parsed: URL
+      try {
+        parsed = new URL(rawUrl)
+      } catch {
+        throw new Error('服务端地址必须是 http:// 或 https:// 开头的有效网址')
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('服务端地址必须是 http:// 或 https:// 开头的有效网址')
+      }
+      const loginClient = createClient({ baseUrl: rawUrl, token: null, onUnauthorized: () => {} })
+      const result = await loginClient.login({ username: input.username, password: input.password })
+      const config = readLocalConfig(configPath) ?? {
+        serverUrl: '',
+        profileRoot: defaultProfileRoot,
+      }
+      writeLocalConfig(configPath, { ...config, serverUrl: rawUrl })
+      tokenStore.set(result.token)
+      activeClient = createClient({ baseUrl: rawUrl, token: result.token, onUnauthorized: clearAuth })
+      activeUser = result.user
+      return result.user
+    },
+    async logout() {
+      if (activeClient) {
+        try {
+          await activeClient.logout()
+        } catch {
+          // Best effort logout; local session is still cleared.
+        }
+      }
+      clearAuth()
+    },
   }
 
   const categories = createCategoryService(db, { now, newId })
-  const accounts = createAccountService(db, { profileRoot: getProfileRoot, ego, now, newId })
+  const accounts = createAccountService(db, {
+    profileRoot: getProfileRoot, ego, now, newId,
+    profileBrowser: options.profileBrowser ?? createProfileBrowser(),
+  })
 
   const collectionRegistry = createCollectionRegistry()
   for (const item of BUILTIN_COLLECTION_ITEMS) collectionRegistry.register(item)
-
-  const datasetRegistry = createDatasetRegistry()
-  for (const def of BUILTIN_DATASETS) datasetRegistry.register(def)
 
   const statisticsRegistry = createStatisticsRegistry()
   for (const item of BUILTIN_STAT_ITEMS) statisticsRegistry.register(item)
@@ -199,6 +304,15 @@ export function createWorkbenchApp(options: {
     now,
     newId,
   })
+
+  // Native deletion yields to other IPC calls. Keep collection writes from adding references meanwhile.
+  const removingAccounts = new Set<string>()
+  const assertNoAccountRemoval = (): void => {
+    if (removingAccounts.size > 0) throw new Error('账号正在删除，请完成后再操作采集')
+  }
+  const assertAccountNotRemoving = (id: string): void => {
+    if (removingAccounts.has(id)) throw new Error('账号正在删除，请等待完成')
+  }
 
   const statisticsBindings = createStatisticsBindings(db, statisticsRegistry, { now })
 
@@ -247,11 +361,13 @@ export function createWorkbenchApp(options: {
 
   const queryDataset: WorkbenchApp['data']['queryDataset'] = (input) => {
     const { datasetId, ...query } = input
-    const def = datasetRegistry.get(datasetId)
+    const def = listCollectionDatasets(db).find((candidate) => candidate.id === datasetId)
+    if (!def) throw new Error(`数据表不存在：${datasetId}`)
     return runDatasetQuery(db, def, query)
   }
 
   return {
+    auth,
     settings: { getProfileRoot, setProfileRoot },
     categories: {
       list: () => categories.list(),
@@ -277,25 +393,54 @@ export function createWorkbenchApp(options: {
       get: (id) => accounts.get(id),
       create: (input) => accounts.create(input),
       rename: (id, name) => accounts.rename(id, name),
+      setDefaultLoginUrl: (id, url) => accounts.setDefaultLoginUrl(id, url),
       updateFields: (id, fields) => accounts.updateFields(id, fields),
       setLinks: (accountId, relationId, toAccountIds) =>
         accounts.setLinks(accountId, relationId, toAccountIds),
       refreshLoginStatus: (id) => accounts.refreshLoginStatus(id),
-      remove: (id) => accounts.remove(id),
+      openEnv: async (id) => {
+        assertAccountNotRemoving(id)
+        await accounts.openEnv(id)
+      },
+      remove: async (id) => {
+        assertAccountNotRemoving(id)
+        removingAccounts.add(id)
+        try {
+          // Finish existing downloads first so their raw-data protection is checked before deletion.
+          await collectionRunner.whenIdle()
+          await accounts.remove(id)
+        } finally {
+          removingAccounts.delete(id)
+        }
+      },
     },
     collection: {
       items: () => collectionRegistry.listInfo(),
       bindings: () => collectionRunner.bindings(),
-      saveBinding: (itemId, input) => collectionRunner.saveBinding(itemId, input),
-      run: (input) => collectionRunner.run(input),
+      saveBinding: (itemId, input) => {
+        assertNoAccountRemoval()
+        return collectionRunner.saveBinding(itemId, input)
+      },
+      run: async (input) => {
+        assertNoAccountRemoval()
+        return collectionRunner.run(input)
+      },
+      runItem: async (itemId, input) => {
+        assertNoAccountRemoval()
+        return collectionRunner.runItem(itemId, input)
+      },
+      latestRuns: () => collectionRunner.latestRuns(),
       getBatch: (batchId) => collectionRunner.getBatch(batchId),
       listBatches: (limit) => collectionRunner.listBatches(limit),
-      retryRun: (runId) => collectionRunner.retryRun(runId),
+      retryRun: async (runId) => {
+        assertNoAccountRemoval()
+        return collectionRunner.retryRun(runId)
+      },
       cancelBatch: (batchId) => collectionRunner.cancelBatch(batchId),
       whenIdle: () => collectionRunner.whenIdle(),
     },
     data: {
-      datasets: () => datasetRegistry.list(),
+      datasets: () => listCollectionDatasets(db),
       queryDataset,
       listRawFiles: (filter) => listRawFiles(db, filter),
       revealRawFile: (id) => getRawFilePath(db, join(dataDir, 'raw'), id),

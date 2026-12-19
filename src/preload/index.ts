@@ -6,6 +6,11 @@ const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
   ipcRenderer.invoke(channel, ...args) as Promise<T>
 
 const api: WorkbenchApi = {
+  auth: {
+    status: () => invoke(CHANNELS.auth.status),
+    login: (input) => invoke(CHANNELS.auth.login, input),
+    logout: () => invoke(CHANNELS.auth.logout)
+  },
   settings: {
     getProfileRoot: () => invoke(CHANNELS.settings.getProfileRoot),
     setProfileRoot: (p) => invoke(CHANNELS.settings.setProfileRoot, p)
@@ -34,6 +39,7 @@ const api: WorkbenchApi = {
       filter === undefined ? invoke(CHANNELS.accounts.list) : invoke(CHANNELS.accounts.list, filter),
     create: (input) => invoke(CHANNELS.accounts.create, input),
     rename: (id, name) => invoke(CHANNELS.accounts.rename, id, name),
+    setDefaultLoginUrl: (id, url) => invoke(CHANNELS.accounts.setDefaultLoginUrl, id, url),
     updateFields: (id, fields) => invoke(CHANNELS.accounts.updateFields, id, fields),
     setLinks: (accountId, relationId, toAccountIds) =>
       invoke(CHANNELS.accounts.setLinks, accountId, relationId, toAccountIds),
@@ -46,6 +52,8 @@ const api: WorkbenchApi = {
     bindings: () => invoke(CHANNELS.collection.bindings),
     saveBinding: (itemId, input) => invoke(CHANNELS.collection.saveBinding, itemId, input),
     run: (input) => invoke(CHANNELS.collection.run, input),
+    runItem: (itemId, input) => invoke(CHANNELS.collection.runItem, itemId, input),
+    latestRuns: () => invoke(CHANNELS.collection.latestRuns),
     getBatch: (batchId) => invoke(CHANNELS.collection.getBatch, batchId),
     listBatches: (limit) =>
       limit === undefined

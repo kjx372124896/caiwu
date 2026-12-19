@@ -8,6 +8,15 @@ import { App } from './App'
 
 function stubWorkbench(): WorkbenchApi {
   const api = {
+    auth: {
+      status: vi.fn().mockResolvedValue({
+        serverUrl: 'http://srv',
+        loggedIn: true,
+        user: { id: 'u1', username: 'admin', displayName: '管理员' },
+      }),
+      login: vi.fn(),
+      logout: vi.fn().mockResolvedValue(undefined),
+    },
     settings: {
       getProfileRoot: vi.fn().mockResolvedValue('C:/root'),
       setProfileRoot: vi.fn().mockResolvedValue(undefined),
@@ -35,6 +44,7 @@ function stubWorkbench(): WorkbenchApi {
       list: vi.fn().mockResolvedValue([]),
       create: vi.fn(),
       rename: vi.fn(),
+      setDefaultLoginUrl: vi.fn(),
       updateFields: vi.fn(),
       setLinks: vi.fn(),
       refreshLoginStatus: vi.fn(),
@@ -46,6 +56,8 @@ function stubWorkbench(): WorkbenchApi {
       bindings: vi.fn().mockResolvedValue([]),
       saveBinding: vi.fn(),
       run: vi.fn(),
+      runItem: vi.fn(),
+      latestRuns: vi.fn().mockResolvedValue({}),
       getBatch: vi.fn(),
       listBatches: vi.fn().mockResolvedValue([]),
       retryRun: vi.fn(),
@@ -83,7 +95,7 @@ describe('App', () => {
     stubWorkbench()
     render(<App />)
 
-    const nav = screen.getByRole('navigation', { name: '主导航' })
+    const nav = await screen.findByRole('navigation', { name: '主导航' })
     expect(within(nav).getByText('淘宝对账工作台')).toBeInTheDocument()
 
     const accountsButton = within(nav).getByRole('button', { name: '账号管理' })
@@ -93,8 +105,7 @@ describe('App', () => {
     expect(within(nav).getByRole('button', { name: '数据管理' })).toBeInTheDocument()
     expect(within(nav).getByRole('button', { name: '财务统计' })).toBeInTheDocument()
 
-    expect(await screen.findByRole('heading', { name: '分类与关联' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '账号' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '账号列表' })).toBeInTheDocument()
     expect(await screen.findByText('环境根目录：C:/root')).toBeInTheDocument()
   })
 
@@ -102,19 +113,19 @@ describe('App', () => {
     stubWorkbench()
     const user = userEvent.setup()
     render(<App />)
-    await screen.findByRole('heading', { name: '分类与关联' })
+    await screen.findByRole('heading', { name: '账号列表' })
 
     await user.click(screen.getByRole('button', { name: '采集管理' }))
-    expect(await screen.findByText('暂无采集项')).toBeInTheDocument()
+    expect(await screen.findByText('暂无采集功能')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: '采集管理' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '一键采集' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '分类与关联' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('账期')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '账号列表' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '采集管理' })).toHaveAttribute('aria-current', 'page')
 
     await user.click(screen.getByRole('button', { name: '数据管理' }))
     expect(screen.getByRole('heading', { name: '数据管理' })).toBeInTheDocument()
-    expect(await screen.findByText('暂无数据集')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '数据集' })).toHaveAttribute('aria-pressed', 'true')
+    expect(await screen.findByText('暂无数据表')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '数据表' })).toHaveAttribute('aria-pressed', 'true')
 
     await user.click(screen.getByRole('button', { name: '财务统计' }))
     expect(screen.getByRole('heading', { name: '财务统计' })).toBeInTheDocument()
@@ -123,7 +134,53 @@ describe('App', () => {
     ).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '账号管理' }))
-    expect(await screen.findByRole('heading', { name: '分类与关联' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: '账号列表' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '账号管理' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('shows the login screen when logged out and enters the app after login', async () => {
+    const api = stubWorkbench()
+    const auth = api.auth as unknown as {
+      status: ReturnType<typeof vi.fn>
+      login: ReturnType<typeof vi.fn>
+    }
+    auth.status.mockResolvedValue({ serverUrl: 'http://srv', loggedIn: false, user: null })
+    auth.login.mockResolvedValue({
+      id: 'u1',
+      username: 'admin',
+      displayName: '管理员',
+    })
+    const user = userEvent.setup()
+    render(<App />)
+
+    expect(await screen.findByLabelText('用户名')).toBeInTheDocument()
+    expect(screen.getByLabelText('服务端地址')).toHaveValue('http://srv')
+    await user.type(screen.getByLabelText('用户名'), 'admin')
+    await user.type(screen.getByLabelText('密码'), 'pw')
+    await user.click(screen.getByRole('button', { name: '连接' }))
+
+    expect(auth.login).toHaveBeenCalledWith({
+      serverUrl: 'http://srv',
+      username: 'admin',
+      password: 'pw',
+    })
+    expect(await screen.findByRole('navigation', { name: '主导航' })).toBeInTheDocument()
+    expect(screen.getByText(/管理员/)).toBeInTheDocument()
+  })
+
+  it('logs out back to the login screen', async () => {
+    const api = stubWorkbench()
+    const auth = api.auth as unknown as {
+      status: ReturnType<typeof vi.fn>
+      logout: ReturnType<typeof vi.fn>
+    }
+    const user = userEvent.setup()
+    render(<App />)
+    await screen.findByRole('navigation', { name: '主导航' })
+
+    auth.status.mockResolvedValue({ serverUrl: 'http://srv', loggedIn: false, user: null })
+    await user.click(screen.getByRole('button', { name: '退出登录' }))
+    expect(auth.logout).toHaveBeenCalledTimes(1)
+    expect(await screen.findByLabelText('用户名')).toBeInTheDocument()
   })
 })
