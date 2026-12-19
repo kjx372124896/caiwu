@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { type Db, transaction } from '../db/database'
 import { DIR_NAME_RE } from '../profiles/dirs'
+import { WPS_CATEGORY_ID, WPS_CATEGORY_NAME } from './wpsConstants'
 
 export interface Category {
   id: string
@@ -70,9 +71,79 @@ export interface BuiltInCategory {
 export const BUILTIN_CATEGORIES: readonly BuiltInCategory[] = [
   { id: 'builtin-category-jst', name: '聚水潭', profilePrefix: 'jst' },
   { id: 'builtin-category-store', name: '店铺账号', profilePrefix: 'store' },
-  { id: 'builtin-category-purchase-alipay', name: '采购支付宝', profilePrefix: 'alipay' },
   { id: 'builtin-category-alibaba', name: '阿里巴巴', profilePrefix: 'alibaba' },
+  { id: WPS_CATEGORY_ID, name: WPS_CATEGORY_NAME, profilePrefix: 'wps' },
 ]
+
+function deletePurchaseAlipayCategory(db: Db): void {
+  const categories = db
+    .prepare("SELECT id FROM account_categories WHERE name = '采购支付宝' OR id = 'builtin-category-purchase-alipay'")
+    .all() as unknown as { id: string }[]
+  for (const category of categories) {
+    const accountIds = (
+      db.prepare('SELECT id FROM accounts WHERE category_id = ?').all(category.id) as unknown as { id: string }[]
+    ).map((row) => row.id)
+    const fieldIds = (
+      db.prepare('SELECT id FROM category_fields WHERE category_id = ?').all(category.id) as unknown as { id: string }[]
+    ).map((row) => row.id)
+    const relationIds = (
+      db
+        .prepare('SELECT id FROM category_relations WHERE from_category_id = ? OR to_category_id = ?')
+        .all(category.id, category.id) as unknown as { id: string }[]
+    ).map((row) => row.id)
+
+    for (const accountId of accountIds) {
+      db.prepare('DELETE FROM wps_spreadsheets WHERE account_id = ? OR store_account_id = ?').run(
+        accountId,
+        accountId,
+      )
+    }
+    for (const relationId of relationIds) {
+      db.prepare('DELETE FROM account_links WHERE relation_id = ?').run(relationId)
+    }
+    for (const accountId of accountIds) {
+      db.prepare('DELETE FROM account_links WHERE from_account_id = ? OR to_account_id = ?').run(
+        accountId,
+        accountId,
+      )
+      db.prepare('DELETE FROM account_field_values WHERE account_id = ?').run(accountId)
+    }
+    for (const fieldId of fieldIds) {
+      db.prepare('DELETE FROM account_field_values WHERE field_id = ?').run(fieldId)
+    }
+    db.prepare('DELETE FROM accounts WHERE category_id = ?').run(category.id)
+    db.prepare('DELETE FROM category_fields WHERE category_id = ?').run(category.id)
+    db.prepare('DELETE FROM category_relations WHERE from_category_id = ? OR to_category_id = ?').run(
+      category.id,
+      category.id,
+    )
+
+    const deletedAccounts = new Set(accountIds)
+    const bindings = db
+      .prepare('SELECT item_id, category_id, account_ids_json FROM collection_bindings')
+      .all() as unknown as { item_id: string; category_id: string | null; account_ids_json: string }[]
+    for (const binding of bindings) {
+      let ids: string[] = []
+      try {
+        const parsed: unknown = JSON.parse(binding.account_ids_json)
+        if (Array.isArray(parsed)) ids = parsed.filter((entry): entry is string => typeof entry === 'string')
+      } catch {
+        ids = []
+      }
+      const nextIds = ids.filter((id) => !deletedAccounts.has(id))
+      const nextCategory = binding.category_id === category.id ? null : binding.category_id
+      if (nextIds.length !== ids.length || nextCategory !== binding.category_id) {
+        db.prepare(
+          'UPDATE collection_bindings SET category_id = ?, account_ids_json = ? WHERE item_id = ?',
+        ).run(nextCategory, JSON.stringify(nextIds), binding.item_id)
+      }
+    }
+    db.prepare('UPDATE stat_bindings SET store_category_id = NULL WHERE store_category_id = ?').run(
+      category.id,
+    )
+    db.prepare('DELETE FROM account_categories WHERE id = ?').run(category.id)
+  }
+}
 
 /**
  * Ensures the built-in categories exist on every startup. Existing categories with the same name
@@ -81,6 +152,7 @@ export const BUILTIN_CATEGORIES: readonly BuiltInCategory[] = [
 export function seedBuiltInCategories(db: Db, deps?: { now?: () => Date }): void {
   const ts = (deps?.now ?? (() => new Date()))().toISOString()
   transaction(db, () => {
+    deletePurchaseAlipayCategory(db)
     const rows = db
       .prepare('SELECT id, name, profile_prefix, sort_order, is_builtin FROM account_categories ORDER BY sort_order, name')
       .all() as unknown as CategoryRow[]

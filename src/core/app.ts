@@ -43,6 +43,7 @@ import { migrate, openDatabase } from './db/database'
 import { createServerApiClient, ServerApiError } from './server/client'
 import { readLocalConfig, writeLocalConfig, type TokenStore } from './settings/localConfig'
 import type { AuthUser, IngestRawFileResult, ServerApiClient } from '../shared/serverApi'
+import { ensureBuiltInWpsAccount } from './accounts/wpsAccount'
 import { createEgoCli, type EgoCli } from './profiles/egoCli'
 import { createProfileBrowser, type ProfileBrowser } from './profiles/profileBrowser'
 import {
@@ -191,6 +192,7 @@ export function createWorkbenchApp(options: {
   const db = openDatabase(join(dataDir, 'data.db'))
   migrate(db)
   seedBuiltInCategories(db, { now })
+  ensureBuiltInWpsAccount(db, { now })
 
   const configPath = join(dataDir, 'config.json')
   const memoryToken: { value: string | null } = { value: null }

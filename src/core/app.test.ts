@@ -135,7 +135,7 @@ describe('workbench app', () => {
   it('delegates category, field, relation and account management', async () => {
     const app = openApp({ ego: { listProfiles: async () => [] } })
     const seeded = app.categories.list()
-    expect(seeded.map((c) => c.name)).toEqual(['聚水潭', '店铺账号', '采购支付宝', '阿里巴巴'])
+    expect(seeded.map((c) => c.name)).toEqual(['聚水潭', '店铺账号', '阿里巴巴', 'WPS'])
     expect(seeded.every((c) => c.isBuiltin)).toBe(true)
 
     const catA = seeded.find((c) => c.name === '聚水潭')!
@@ -192,7 +192,7 @@ describe('workbench app', () => {
     expect(() => app.categories.remove(catA.id)).toThrow('内置分类不能删除')
     app.categories.remove(catB.id)
     expect(app.categories.list().map((c) => c.name)).toEqual([
-      '聚水潭', '店铺账号', '采购支付宝', '阿里巴巴',
+      '聚水潭', '店铺账号', '阿里巴巴', 'WPS',
     ])
   })
 
@@ -264,7 +264,7 @@ describe('workbench app', () => {
       await deletion
     }
     expect(profileRemoved).toBe(true)
-    expect(app.accounts.list()).toEqual([])
+    expect(app.accounts.list().map((x) => x.id)).toEqual(['builtin-wps-account'])
   })
 
   it('passes through accounts.refreshLoginStatus to the ego profile list', async () => {
@@ -375,7 +375,7 @@ describe('workbench app', () => {
     })
     const categories = app.categories.list()
     const storeCat = categories.find((c) => c.name === '店铺账号')!
-    const alipayCat = categories.find((c) => c.name === '采购支付宝')!
+    const alipayCat = categories.find((c) => c.name === 'WPS')!
     const relation = app.relations.create({
       name: '店铺支付宝',
       fromCategoryId: storeCat.id,

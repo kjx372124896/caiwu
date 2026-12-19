@@ -269,4 +269,20 @@ DROP TABLE IF EXISTS "jst_refunds_data";
     sql: '',
     up: removeLegacyJstOrderFields,
   },
+  {
+    version: 8,
+    sql: `
+CREATE TABLE wps_spreadsheets (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  store_account_id TEXT NOT NULL UNIQUE REFERENCES accounts(id),
+  url TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_wps_spreadsheets_account_url ON wps_spreadsheets(account_id, url);
+ALTER TABLE collection_runs ADD COLUMN executor_account_id TEXT;
+`,
+  },
 ]

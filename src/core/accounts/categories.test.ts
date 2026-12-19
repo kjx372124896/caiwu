@@ -52,8 +52,8 @@ describe('built-in categories', () => {
     expect(h.svc.list()).toEqual([
       { id: BUILTIN_CATEGORIES[0].id, name: '聚水潭', profilePrefix: 'jst', sortOrder: 1, isBuiltin: true },
       { id: BUILTIN_CATEGORIES[1].id, name: '店铺账号', profilePrefix: 'store', sortOrder: 2, isBuiltin: true },
-      { id: BUILTIN_CATEGORIES[2].id, name: '采购支付宝', profilePrefix: 'alipay', sortOrder: 3, isBuiltin: true },
-      { id: BUILTIN_CATEGORIES[3].id, name: '阿里巴巴', profilePrefix: 'alibaba', sortOrder: 4, isBuiltin: true },
+      { id: BUILTIN_CATEGORIES[2].id, name: '阿里巴巴', profilePrefix: 'alibaba', sortOrder: 3, isBuiltin: true },
+      { id: BUILTIN_CATEGORIES[3].id, name: 'WPS', profilePrefix: 'wps', sortOrder: 4, isBuiltin: true },
     ])
     expect(h.db.prepare('SELECT created_at, updated_at FROM account_categories WHERE id = ?').get(
       BUILTIN_CATEGORIES[0].id,
@@ -68,7 +68,7 @@ describe('built-in categories', () => {
     seedBuiltInCategories(h.db, { now: () => new Date(T0) })
     const first = h.svc.list()
     expect(first.map((category) => category.name)).toEqual([
-      '聚水潭', '店铺账号', '采购支付宝', '阿里巴巴', '自建分类A', '自建分类B',
+      '聚水潭', '店铺账号', '阿里巴巴', 'WPS', '自建分类A', '自建分类B',
     ])
     expect(first[1].id).toBe(existingStore.id)
     expect(first[1].profilePrefix).toBe('custom-store')
@@ -83,6 +83,50 @@ describe('built-in categories', () => {
     expect(h.svc.list()).toEqual(first)
     const next = h.svc.create({ name: '后续自建分类' })
     expect(next.sortOrder).toBe(7)
+  })
+})
+
+describe('built-in categories – purchase alipay cleanup', () => {
+  it('deletes 采购支付宝 and its local dependents while preserving other categories', () => {
+    const h = setup()
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    h.db.prepare(
+      `INSERT INTO account_categories (id, name, profile_prefix, sort_order, is_builtin, created_at, updated_at)
+       VALUES ('builtin-category-purchase-alipay', '采购支付宝', 'alipay', 5, 1, ?, ?)`,
+    ).run(T0, T0)
+    const payCat = row<{ id: string }>(h.db, "SELECT id FROM account_categories WHERE name = '采购支付宝'")
+    const field = h.svc.fields.create(payCat.id, { key: 'remark', label: '备注' })
+    insertAccount(h.db, 'pay-acc', payCat.id, '采购账号')
+    h.db.prepare('INSERT INTO account_field_values (account_id, field_id, value) VALUES (?, ?, ?)').run('pay-acc', field.id, 'x')
+    const wpsCat = row<{ id: string }>(h.db, "SELECT id FROM account_categories WHERE name = 'WPS'")
+    const rel = h.svc.relations.create({
+      name: '店铺-采购', fromCategoryId: wpsCat.id, toCategoryId: payCat.id,
+      fromCardinality: 'many', toCardinality: 'one',
+    })
+    const otherAcc = h.svc.create({ name: '临时' })
+    insertAccount(h.db, 'other-acc', otherAcc.id, '其他账号')
+    h.db.prepare(
+      `INSERT INTO collection_bindings (item_id, category_id, account_ids_json, params_json, enabled, updated_at)
+       VALUES ('demo', ?, ?, '{}', 1, ?)`,
+    ).run(payCat.id, JSON.stringify(['pay-acc', 'other-acc']), T0)
+    h.db.prepare(
+      `INSERT INTO stat_bindings (stat_item_id, store_category_id, enabled, params_json, updated_at)
+       VALUES ('stat', ?, 1, '{}', ?)`,
+    ).run(payCat.id, T0)
+
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+
+    expect(count(h.db, "SELECT COUNT(*) AS n FROM account_categories WHERE name = '采购支付宝'")).toBe(0)
+    expect(count(h.db, "SELECT COUNT(*) AS n FROM accounts WHERE id = 'pay-acc'")).toBe(0)
+    expect(count(h.db, "SELECT COUNT(*) AS n FROM accounts WHERE id = 'other-acc'")).toBe(1)
+    expect(count(h.db, "SELECT COUNT(*) AS n FROM category_fields WHERE category_id = ?", payCat.id)).toBe(0)
+    expect(count(h.db, "SELECT COUNT(*) AS n FROM category_relations WHERE id = ?", rel.id)).toBe(0)
+    expect(row<{ category_id: string | null; account_ids_json: string }>(
+      h.db, "SELECT category_id, account_ids_json FROM collection_bindings WHERE item_id = 'demo'",
+    )).toEqual({ category_id: null, account_ids_json: JSON.stringify(['other-acc']) })
+    expect(row<{ store_category_id: string | null }>(
+      h.db, "SELECT store_category_id FROM stat_bindings WHERE stat_item_id = 'stat'",
+    )).toEqual({ store_category_id: null })
   })
 })
 
@@ -496,7 +540,7 @@ describe('category service – remove protection', () => {
     expect(custom.isBuiltin).toBe(false)
     h.svc.remove(custom.id)
     expect(h.svc.list().map((category) => category.name)).toEqual([
-      '聚水潭', '店铺账号', '采购支付宝', '阿里巴巴',
+      '聚水潭', '店铺账号', '阿里巴巴', 'WPS',
     ])
   })
 

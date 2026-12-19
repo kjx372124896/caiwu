@@ -1,0 +1,6 @@
+export const WPS_CATEGORY_ID = 'builtin-category-wps'
+export const WPS_CATEGORY_NAME = 'WPS'
+export const WPS_ACCOUNT_ID = 'builtin-wps-account'
+export const WPS_ACCOUNT_NAME = 'WPS'
+export const WPS_PROFILE_DIR_NAME = 'WPS'
+export const WPS_LOGIN_URL = 'https://www.kdocs.cn/'
