@@ -88,6 +88,7 @@ const BATCH_RUNS: CollectionRun[] = [
     itemName: '聚水潭订单明细',
     accountId: 'acc1',
     accountName: '聚水潭一号',
+    executorAccountId: null,
     status: 'success',
     message: '采集完成',
     logText: '',

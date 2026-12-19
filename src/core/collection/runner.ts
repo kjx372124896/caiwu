@@ -5,6 +5,9 @@ import type { RawFileIngestor } from '../../shared/serverApi'
 import { type Db, transaction } from '../db/database'
 import type { CollectionRegistry } from './registry'
 import type { CollectionItem, ScriptContext, ScriptResult } from './types'
+import { WPS_ACCOUNT_ID } from '../accounts/wpsConstants'
+import { createWpsSpreadsheetService, type WpsSpreadsheetService } from '../accounts/wpsSpreadsheets'
+import { WPS_PURCHASE_ITEM_ID } from './items/wpsPurchaseRegistration'
 
 export interface CollectionBinding {
   itemId: string
@@ -21,6 +24,7 @@ export interface CollectionRun {
   itemName: string
   accountId: string
   accountName: string
+  executorAccountId: string | null
   status: 'queued' | 'running' | 'success' | 'failed' | 'login_required'
   message: string
   logText: string
@@ -75,7 +79,7 @@ const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 const MAX_LOG_LENGTH = 20000
 
 const RUN_COLUMNS =
-  'id, batch_id, item_id, account_id, account_name, status, message, log_text, ' +
+  'id, batch_id, item_id, account_id, account_name, executor_account_id, status, message, log_text, ' +
   'raw_file_ids_json, row_counts_json, parse_errors_json, started_at, finished_at'
 
 interface BindingRow {
@@ -92,6 +96,7 @@ interface RunRow {
   item_id: string
   account_id: string
   account_name: string
+  executor_account_id: string | null
   status: string
   message: string
   log_text: string
@@ -120,6 +125,13 @@ interface QueueEntry {
   runId: string
   item: CollectionItem
   account: AccountRow
+  profileAccount?: AccountRow
+  params: Record<string, unknown>
+}
+
+interface WpsTarget {
+  store: AccountRow
+  executor: AccountRow
   params: Record<string, unknown>
 }
 
@@ -237,6 +249,7 @@ export function createCollectionRunner(
     tmpRoot: string
     ingest: RawFileIngestor
     runScript: (item: CollectionItem, ctx: ScriptContext) => Promise<ScriptResult>
+    wpsSpreadsheets?: Pick<WpsSpreadsheetService, 'list'>
     now?: () => Date
     newId?: () => string
   },
@@ -244,6 +257,7 @@ export function createCollectionRunner(
   const { registry, tmpRoot, ingest, runScript } = deps
   const now = deps.now ?? (() => new Date())
   const newId = deps.newId ?? randomUUID
+  const wpsSpreadsheets = deps.wpsSpreadsheets ?? createWpsSpreadsheetService(db)
 
   let activeTask: Promise<void> | null = null
   let activeBatchId: string | null = null
@@ -340,6 +354,7 @@ export function createCollectionRunner(
     itemName: itemNameOf(row.item_id),
     accountId: row.account_id,
     accountName: row.account_name,
+    executorAccountId: row.executor_account_id ?? null,
     status: row.status as CollectionRun['status'],
     message: row.message ?? '',
     logText: row.log_text ?? '',
@@ -473,9 +488,9 @@ export function createCollectionRunner(
     const ts = now().toISOString()
     db.prepare(
       `INSERT INTO collection_runs
-         (id, batch_id, item_id, account_id, account_name, status, message, log_text,
+         (id, batch_id, item_id, account_id, account_name, executor_account_id, status, message, log_text,
           raw_file_ids_json, row_counts_json, parse_errors_json, started_at, finished_at)
-       VALUES (?, ?, ?, '', '', 'failed', ?, ?, '[]', '{}', '[]', ?, ?)`,
+       VALUES (?, ?, ?, '', '', NULL, 'failed', ?, ?, '[]', '{}', '[]', ?, ?)`,
     ).run(newId(), batchId, item.id, message, message, ts, ts)
   }
 
@@ -567,15 +582,16 @@ export function createCollectionRunner(
 
     try {
       mkdirSync(runDir, { recursive: true })
+      const executor = entry.profileAccount ?? account
       const ctx: ScriptContext = {
         itemId: item.id,
         runId,
         accountId: account.id,
         accountName: account.name,
-        profileDirName: account.profile_dir_name,
+        profileDirName: executor.profile_dir_name,
         params,
-        fields: loadFields(account.id),
-        links: loadLinks(account.id),
+        fields: loadFields(executor.id),
+        links: loadLinks(executor.id),
         outDir,
         taskSpaceName: 'wb-' + item.id + '-' + runId.slice(0, 8),
       }
@@ -689,15 +705,57 @@ export function createCollectionRunner(
     batchId: string,
     item: CollectionItem,
     account: AccountRow,
+    executorAccountId: string | null = null,
   ): string => {
     const runId = newId()
     db.prepare(
       `INSERT INTO collection_runs
-         (id, batch_id, item_id, account_id, account_name, status, message, log_text,
+         (id, batch_id, item_id, account_id, account_name, executor_account_id, status, message, log_text,
           raw_file_ids_json, row_counts_json, parse_errors_json, started_at, finished_at)
-       VALUES (?, ?, ?, ?, ?, 'queued', '', '', '[]', '{}', '[]', NULL, NULL)`,
-    ).run(runId, batchId, item.id, account.id, account.name)
+       VALUES (?, ?, ?, ?, ?, ?, 'queued', '', '', '[]', '{}', '[]', NULL, NULL)`,
+    ).run(runId, batchId, item.id, account.id, account.name, executorAccountId)
     return runId
+  }
+
+  const buildWpsTargets = (item: CollectionItem, binding: CollectionBinding): WpsTarget[] => {
+    const parsed = item.paramsSchema.safeParse(binding.params)
+    if (!parsed.success) throw new Error('请先配置 WPS 采购登记表格映射')
+    const tables = (parsed.data as { tables?: unknown }).tables
+    if (!Array.isArray(tables) || tables.length === 0) {
+      throw new Error('请先配置 WPS 采购登记表格映射')
+    }
+    const executor = db
+      .prepare('SELECT id, name, profile_dir_name, category_id FROM accounts WHERE id = ?')
+      .get(WPS_ACCOUNT_ID) as AccountRow | undefined
+    if (!executor) throw new Error('内置 WPS 账号不存在')
+    const spreadsheetById = new Map(wpsSpreadsheets.list().map((row) => [row.id, row]))
+    const storeStmt = db.prepare(
+      'SELECT id, name, profile_dir_name, category_id FROM accounts WHERE id = ?',
+    )
+    return tables.map((raw: unknown) => {
+      const table = raw as {
+        spreadsheetId: string
+        sheetName: string
+        headerRow: number
+        columns: Record<string, string>
+      }
+      const spreadsheet = spreadsheetById.get(table.spreadsheetId)
+      if (!spreadsheet) throw new Error('在线表格绑定不存在或已删除，请重新配置')
+      const store = storeStmt.get(spreadsheet.storeAccountId) as AccountRow | undefined
+      if (!store) throw new Error(`店铺账号不存在：${spreadsheet.storeAccountId}`)
+      return {
+        store,
+        executor,
+        params: {
+          url: spreadsheet.url,
+          sheetName: table.sheetName,
+          headerRow: table.headerRow,
+          columns: table.columns,
+          storeAccountId: store.id,
+          storeName: store.name,
+        },
+      }
+    })
   }
 
   const run: CollectionRunner['run'] = async (input) => {
@@ -716,6 +774,26 @@ export function createCollectionRunner(
       for (const item of registry.list()) {
         const binding = readBinding(item)
         if (!binding.enabled) continue
+        if (item.id === WPS_PURCHASE_ITEM_ID) {
+          let targets: WpsTarget[]
+          try {
+            targets = buildWpsTargets(item, binding)
+          } catch (err) {
+            insertImmediateFailedRun(batchId, item, errorMessage(err))
+            continue
+          }
+          for (const target of targets) {
+            const runId = insertQueuedRun(batchId, item, target.store, WPS_ACCOUNT_ID)
+            queue.push({
+              runId,
+              item,
+              account: target.store,
+              profileAccount: target.executor,
+              params: target.params,
+            })
+          }
+          continue
+        }
         if (binding.categoryId === null) {
           insertImmediateFailedRun(batchId, item, '未绑定账号分类')
           continue
@@ -743,6 +821,29 @@ export function createCollectionRunner(
     if (activeTask) throw new Error('已有采集任务正在运行')
 
     const binding = readBinding(item)
+    if (item.id === WPS_PURCHASE_ITEM_ID) {
+      const targets = buildWpsTargets(item, binding)
+      const batchId = newId()
+      const startedAt = now().toISOString()
+      const queue: QueueEntry[] = []
+      transaction(db, () => {
+        db.prepare(
+          'INSERT INTO collection_batches (id, period, started_at, finished_at) VALUES (?, ?, ?, NULL)',
+        ).run(batchId, period, startedAt)
+        for (const target of targets) {
+          const runId = insertQueuedRun(batchId, item, target.store, WPS_ACCOUNT_ID)
+          queue.push({
+            runId,
+            item,
+            account: target.store,
+            profileAccount: target.executor,
+            params: target.params,
+          })
+        }
+      })
+      startTask(() => executeQueue(batchId, period, queue))
+      return { batchId }
+    }
     if (binding.categoryId === null) throw new Error('请先配置账号分类')
     const accounts = resolveAccounts(binding)
     if (accounts.length === 0) throw new Error('该分类下没有账号')
@@ -779,9 +880,18 @@ export function createCollectionRunner(
 
   const retryRun: CollectionRunner['retryRun'] = async (runId) => {
     const old = db
-      .prepare('SELECT id, batch_id, item_id, account_id, account_name FROM collection_runs WHERE id = ?')
+      .prepare(
+        'SELECT id, batch_id, item_id, account_id, account_name, executor_account_id FROM collection_runs WHERE id = ?',
+      )
       .get(runId) as
-      | { id: string; batch_id: string; item_id: string; account_id: string; account_name: string }
+      | {
+          id: string
+          batch_id: string
+          item_id: string
+          account_id: string
+          account_name: string
+          executor_account_id: string | null
+        }
       | undefined
     if (!old) throw new Error(`采集记录不存在：${runId}`)
     if (activeTask) throw new Error('已有采集任务正在运行')
@@ -791,23 +901,35 @@ export function createCollectionRunner(
       .prepare('SELECT period FROM collection_batches WHERE id = ?')
       .get(old.batch_id) as { period: string } | undefined
     if (!batch) throw new Error(`采集批次不存在：${old.batch_id}`)
-    const account = db
-      .prepare('SELECT id, name, profile_dir_name, category_id FROM accounts WHERE id = ?')
-      .get(old.account_id) as AccountRow | undefined
-    if (!account) throw new Error(`账号不存在：${old.account_id}`)
-
     const binding = readBinding(item)
-    const params = normalizeParams(item, binding.params)
+    let account: AccountRow | undefined
+    let profileAccount: AccountRow | undefined
+    let params: Record<string, unknown>
+    let executorAccountId: string | null = old.executor_account_id ?? null
+    if (item.id === WPS_PURCHASE_ITEM_ID) {
+      const target = buildWpsTargets(item, binding).find((entry) => entry.store.id === old.account_id)
+      if (!target) throw new Error('在线表格绑定不存在或已删除，请重新配置')
+      account = target.store
+      profileAccount = target.executor
+      params = target.params
+      executorAccountId = WPS_ACCOUNT_ID
+    } else {
+      account = db
+        .prepare('SELECT id, name, profile_dir_name, category_id FROM accounts WHERE id = ?')
+        .get(old.account_id) as AccountRow | undefined
+      if (!account) throw new Error(`账号不存在：${old.account_id}`)
+      params = normalizeParams(item, binding.params)
+    }
     const newRunId = newId()
     db.prepare(
       `INSERT INTO collection_runs
-         (id, batch_id, item_id, account_id, account_name, status, message, log_text,
+         (id, batch_id, item_id, account_id, account_name, executor_account_id, status, message, log_text,
           raw_file_ids_json, row_counts_json, parse_errors_json, started_at, finished_at)
-       VALUES (?, ?, ?, ?, ?, 'queued', '', '', '[]', '{}', '[]', NULL, NULL)`,
-    ).run(newRunId, old.batch_id, item.id, account.id, account.name)
+       VALUES (?, ?, ?, ?, ?, ?, 'queued', '', '', '[]', '{}', '[]', NULL, NULL)`,
+    ).run(newRunId, old.batch_id, item.id, account.id, account.name, executorAccountId)
     db.prepare('UPDATE collection_batches SET finished_at = NULL WHERE id = ?').run(old.batch_id)
 
-    const entry: QueueEntry = { runId: newRunId, item, account, params }
+    const entry: QueueEntry = { runId: newRunId, item, account, profileAccount, params }
     startTask(async () => {
       try {
         await executeRun(entry, batch.period)

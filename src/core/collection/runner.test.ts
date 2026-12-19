@@ -8,6 +8,8 @@ import { type Db, migrate, openDatabase } from '../db/database'
 import { type CollectionRegistry, createCollectionRegistry } from './registry'
 import { type CollectionRunner, createCollectionRunner } from './runner'
 import type { CollectionItem, ScriptContext, ScriptResult } from './types'
+import { wpsPurchaseRegistrationItem } from './items/wpsPurchaseRegistration'
+import { WPS_ACCOUNT_ID, WPS_CATEGORY_ID } from '../accounts/wpsConstants'
 
 const tempDirs: string[] = []
 afterEach(() => {
@@ -84,6 +86,7 @@ function createHarness(): Harness {
   migrate(db)
   const registry = createCollectionRegistry()
   registry.register(makeDemoItem())
+  registry.register(wpsPurchaseRegistrationItem)
   const ts = () => new Date().toISOString()
 
   return {
@@ -492,4 +495,159 @@ describe('collection runner (local orchestration)', () => {
     expect(captured!.taskSpaceName).toMatch(/^wb-demo-/)
     expect(existsSync(join(h.tmpRoot, batchId))).toBe(false)
   })
+  it('expands WPS purchase runs per selected store spreadsheet using the WPS profile', async () => {
+    const h = createHarness()
+    h.addCategory(WPS_CATEGORY_ID, 'WPS')
+    h.addCategory('builtin-category-store', '店铺账号')
+    h.db.prepare(
+      `INSERT INTO accounts (id, category_id, name, profile_dir_name, default_login_url, login_status, note, created_at, updated_at)
+       VALUES (?, ?, 'WPS', 'WPS', 'https://www.kdocs.cn/', 'ready', '', ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, WPS_CATEGORY_ID, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+    h.addAccount('store-1', 'builtin-category-store', '店铺一号')
+    h.db.prepare(
+      `UPDATE accounts SET profile_dir_name = 'store-dir-1' WHERE id = 'store-1'`,
+    ).run()
+    const ts = '2026-01-01T00:00:00.000Z'
+    h.db.prepare(
+      `INSERT INTO wps_spreadsheets (id, account_id, store_account_id, url, sort_order, created_at, updated_at)
+       VALUES ('ws-1', ?, 'store-1', 'https://www.kdocs.cn/l/abc', 1, ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, ts, ts)
+    const ingest = vi.fn().mockResolvedValue(makeIngestResult('rf-wps', { rowCount: 2, columnCount: 6 }))
+    let captured: ScriptContext | null = null
+    const r = h.runner((_item, ctx) => {
+      captured = ctx
+      return Promise.resolve(writeJsonReport(ctx, [{ 店铺: '店铺一号', 日期: '2026-11-02' }]))
+    }, ingest)
+    const table = {
+      spreadsheetId: 'ws-1',
+      sheetName: '采购登记',
+      headerRow: 1,
+      columns: {
+        date: '日期', subOrderNo: '子订单号', purchaseNo: '采购单号',
+        purchaseAmount: '采购金额', refundAmount: '退款金额',
+      },
+    }
+    r.saveBinding('wps-purchase-registration', {
+      categoryId: WPS_CATEGORY_ID,
+      accountIds: [WPS_ACCOUNT_ID],
+      params: { tables: [table] },
+      enabled: true,
+    })
+
+    const { batchId } = await r.runItem('wps-purchase-registration', { period: '2026-11' })
+    await r.whenIdle()
+    const run = r.getBatch(batchId).runs[0]
+    expect(run).toMatchObject({
+      itemId: 'wps-purchase-registration',
+      status: 'success',
+      accountId: 'store-1',
+      accountName: '店铺一号',
+      executorAccountId: WPS_ACCOUNT_ID,
+    })
+    expect(captured).toMatchObject({
+      accountId: 'store-1',
+      accountName: '店铺一号',
+      profileDirName: 'WPS',
+    })
+    expect(captured!.params).toMatchObject({
+      period: '2026-11',
+      url: 'https://www.kdocs.cn/l/abc',
+      sheetName: '采购登记',
+      headerRow: 1,
+      storeName: '店铺一号',
+    })
+    expect(ingest.mock.calls[0][0]).toMatchObject({
+      itemId: 'wps-purchase-registration',
+      accountId: 'store-1',
+      accountName: '店铺一号',
+      period: '2026-11',
+    })
+    expect(run.executorAccountId).toBe(WPS_ACCOUNT_ID)
+  })
+
+  it('creates one WPS run per selected table and rejects missing spreadsheet bindings', async () => {
+    const h = createHarness()
+    h.addCategory(WPS_CATEGORY_ID, 'WPS')
+    h.addCategory('builtin-category-store', '店铺账号')
+    h.db.prepare(
+      `INSERT INTO accounts (id, category_id, name, profile_dir_name, default_login_url, login_status, note, created_at, updated_at)
+       VALUES (?, ?, 'WPS', 'WPS', 'https://www.kdocs.cn/', 'ready', '', ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, WPS_CATEGORY_ID, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+    h.addAccount('store-1', 'builtin-category-store', '店铺一号')
+    h.addAccount('store-2', 'builtin-category-store', '店铺二号')
+    const ts = '2026-01-01T00:00:00.000Z'
+    h.db.prepare(
+      `INSERT INTO wps_spreadsheets (id, account_id, store_account_id, url, sort_order, created_at, updated_at)
+       VALUES ('ws-1', ?, 'store-1', 'https://www.kdocs.cn/l/a', 1, ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, ts, ts)
+    h.db.prepare(
+      `INSERT INTO wps_spreadsheets (id, account_id, store_account_id, url, sort_order, created_at, updated_at)
+       VALUES ('ws-2', ?, 'store-2', 'https://www.kdocs.cn/l/b', 2, ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, ts, ts)
+    const ingest = vi.fn().mockResolvedValue(makeIngestResult('rf-1', { rowCount: 1, columnCount: 6 }))
+    const r = h.runner((_item, ctx) => Promise.resolve(writeJsonReport(ctx)), ingest)
+    const columns = { date: '日期', subOrderNo: '订单', purchaseNo: '采购', purchaseAmount: '金额', refundAmount: '退款' }
+    r.saveBinding('wps-purchase-registration', {
+      categoryId: WPS_CATEGORY_ID,
+      accountIds: [WPS_ACCOUNT_ID],
+      params: {
+        tables: [
+          { spreadsheetId: 'ws-1', sheetName: '采购', headerRow: 1, columns },
+          { spreadsheetId: 'ws-2', sheetName: '采购', headerRow: 1, columns },
+        ],
+      },
+      enabled: true,
+    })
+    const { batchId } = await r.runItem('wps-purchase-registration', { period: '2026-11' })
+    await r.whenIdle()
+    const runs = r.getBatch(batchId).runs
+    expect(runs.map((run) => [run.accountId, run.accountName, run.executorAccountId])).toEqual([
+      ['store-1', '店铺一号', WPS_ACCOUNT_ID],
+      ['store-2', '店铺二号', WPS_ACCOUNT_ID],
+    ])
+
+    r.saveBinding('wps-purchase-registration', {
+      categoryId: WPS_CATEGORY_ID,
+      accountIds: [WPS_ACCOUNT_ID],
+      params: { tables: [{ spreadsheetId: 'ws-missing', sheetName: '采购', headerRow: 1, columns }] },
+      enabled: true,
+    })
+    await expect(r.runItem('wps-purchase-registration', { period: '2026-11' })).rejects.toThrow(
+      /在线表格绑定不存在/,
+    )
+  })
+
+  it('retries a WPS run with its store mapping and fails clearly when the mapping is gone', async () => {
+    const h = createHarness()
+    h.addCategory(WPS_CATEGORY_ID, 'WPS')
+    h.addCategory('builtin-category-store', '店铺账号')
+    h.db.prepare(
+      `INSERT INTO accounts (id, category_id, name, profile_dir_name, default_login_url, login_status, note, created_at, updated_at)
+       VALUES (?, ?, 'WPS', 'WPS', 'https://www.kdocs.cn/', 'ready', '', ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, WPS_CATEGORY_ID, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+    h.addAccount('store-1', 'builtin-category-store', '店铺一号')
+    const ts = '2026-01-01T00:00:00.000Z'
+    h.db.prepare(
+      `INSERT INTO wps_spreadsheets (id, account_id, store_account_id, url, sort_order, created_at, updated_at)
+       VALUES ('ws-1', ?, 'store-1', 'https://www.kdocs.cn/l/a', 1, ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, ts, ts)
+    const columns = { date: '日期', subOrderNo: '订单', purchaseNo: '采购', purchaseAmount: '金额', refundAmount: '退款' }
+    const ingest = vi.fn().mockResolvedValue(makeIngestResult('rf-1', { rowCount: 1, columnCount: 6 }))
+    const r = h.runner(async () => ({ status: 'login_required', message: '需要登录', downloads: [] }), ingest)
+    r.saveBinding('wps-purchase-registration', {
+      categoryId: WPS_CATEGORY_ID,
+      accountIds: [WPS_ACCOUNT_ID],
+      params: { tables: [{ spreadsheetId: 'ws-1', sheetName: '采购', headerRow: 1, columns }] },
+      enabled: true,
+    })
+    const first = await r.runItem('wps-purchase-registration', { period: '2026-11' })
+    await r.whenIdle()
+    const failed = r.getBatch(first.batchId).runs[0]
+    expect(failed.status).toBe('login_required')
+
+    // Delete the spreadsheet binding, then retry should fail clearly.
+    h.db.prepare('DELETE FROM wps_spreadsheets WHERE id = ?').run('ws-1')
+    await expect(r.retryRun(failed.id)).rejects.toThrow(/在线表格绑定不存在/)
+  })
+
 })

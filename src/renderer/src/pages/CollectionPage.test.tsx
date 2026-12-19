@@ -64,6 +64,7 @@ function makeRun(
 ): CollectionRun {
   return {
     batchId: 'b1',
+    executorAccountId: null,
     itemName: '聚水潭-订单明细',
     message: '',
     logText: '',
