@@ -20,7 +20,7 @@ const STORE_ACCOUNT: Account = {
 const CATEGORIES = [
   { id: 'cat-jst', name: '聚水潭', profilePrefix: 'jst', sortOrder: 1, isBuiltin: true },
   { id: 'cat-store', name: '店铺账号', profilePrefix: 'store', sortOrder: 2, isBuiltin: true },
-  { id: 'cat-alipay', name: '采购支付宝', profilePrefix: 'alipay', sortOrder: 3, isBuiltin: true },
+  { id: 'builtin-category-wps', name: 'WPS', profilePrefix: 'wps', sortOrder: 3, isBuiltin: true },
   { id: 'cat-alibaba', name: '阿里巴巴', profilePrefix: 'alibaba', sortOrder: 4, isBuiltin: true },
 ]
 const NEW_CATEGORY = { id: 'cat-new', name: '支付宝', profilePrefix: 'acct', sortOrder: 5, isBuiltin: false }
@@ -34,6 +34,20 @@ function stubWorkbench() {
     },
     categoryFields: { listByCategory: vi.fn().mockResolvedValue([]) },
     relations: { list: vi.fn().mockResolvedValue([]) },
+    wpsSpreadsheets: {
+      list: vi.fn().mockResolvedValue([]),
+      replaceForAccount: vi.fn().mockImplementation(async (_accountId: string, entries: any[]) =>
+        entries.map((entry, index) => ({
+          id: entry.id ?? `ws-${index + 1}`,
+          accountId: 'builtin-wps-account',
+          storeAccountId: entry.storeAccountId,
+          url: entry.url,
+          sortOrder: index + 1,
+          createdAt: '2026-12-19T00:00:00.000Z',
+          updatedAt: '2026-12-19T00:00:00.000Z',
+        })),
+      ),
+    },
     accounts: {
       list: vi.fn().mockResolvedValue([ACCOUNT]),
       create: vi.fn().mockResolvedValue(ACCOUNT),
@@ -63,7 +77,7 @@ describe('AccountsPage', () => {
     const nav = screen.getByRole('navigation', { name: '账号分类' })
     expect(within(nav).getByRole('button', { name: '聚水潭' })).toHaveAttribute('aria-current', 'page')
     expect(within(nav).getByRole('button', { name: '店铺账号' })).toBeInTheDocument()
-    expect(within(nav).getByRole('button', { name: '采购支付宝' })).toBeInTheDocument()
+    expect(within(nav).getByRole('button', { name: 'WPS' })).toBeInTheDocument()
     expect(within(nav).getByRole('button', { name: '阿里巴巴' })).toBeInTheDocument()
     expect(within(nav).getByRole('button', { name: /新增分类/ })).toBeInTheDocument()
     expect(within(nav).queryAllByRole('button', { name: /删除分类/ })).toHaveLength(0)
@@ -344,4 +358,70 @@ describe('AccountsPage', () => {
     render(<AccountsPage />)
     expect(await screen.findByRole('alert')).toHaveTextContent('加载账号失败')
   })
+  it('shows the fixed WPS environment without add/edit/delete and manages online spreadsheets', async () => {
+    const api = stubWorkbench()
+    const wpsAccount: Account = {
+      ...ACCOUNT,
+      id: 'builtin-wps-account',
+      categoryId: 'builtin-category-wps',
+      name: 'WPS',
+      profileDirName: 'WPS',
+      defaultLoginUrl: 'https://www.kdocs.cn/',
+    }
+    const STORE2: Account = { ...STORE_ACCOUNT, id: 'acc3', name: '店铺二号', profileDirName: 'store-acct-333333' }
+    api.accounts.list.mockResolvedValue([ACCOUNT, STORE_ACCOUNT, STORE2, wpsAccount])
+    api.wpsSpreadsheets.list.mockResolvedValue([
+      {
+        id: 'ws-1', accountId: 'builtin-wps-account', storeAccountId: 'acc2',
+        url: 'https://www.kdocs.cn/l/a', sortOrder: 1,
+        createdAt: '2026-12-19T00:00:00.000Z', updatedAt: '2026-12-19T00:00:00.000Z',
+      },
+    ])
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+    await screen.findByText('聚水潭一号')
+    const nav = screen.getByRole('navigation', { name: '账号分类' })
+    await user.click(within(nav).getByRole('button', { name: 'WPS' }))
+
+    expect(screen.queryByRole('button', { name: '新增账号' })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('table')).getAllByText('WPS').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: '打开环境' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '刷新登录状态' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '管理在线表格' }))
+    const dialog = await screen.findByRole('dialog', { name: 'WPS 在线表格' })
+    await waitFor(() => expect(api.wpsSpreadsheets.list).toHaveBeenCalledWith({ accountId: 'builtin-wps-account' }))
+    expect(within(dialog).getByLabelText('在线表格链接 1')).toHaveValue('https://www.kdocs.cn/l/a')
+    expect(within(dialog).getByLabelText('对应店铺 1')).toHaveValue('acc2')
+
+    await user.click(within(dialog).getByRole('button', { name: /新增在线表格/ }))
+    await user.type(within(dialog).getByLabelText('在线表格链接 2'), 'https://www.kdocs.cn/l/b')
+    await user.selectOptions(within(dialog).getByLabelText('对应店铺 2'), 'acc3')
+    await user.click(within(dialog).getByRole('button', { name: '保存' }))
+    await waitFor(() =>
+      expect(api.wpsSpreadsheets.replaceForAccount).toHaveBeenCalledWith('builtin-wps-account', [
+        { id: 'ws-1', storeAccountId: 'acc2', url: 'https://www.kdocs.cn/l/a' },
+        { storeAccountId: 'acc3', url: 'https://www.kdocs.cn/l/b' },
+      ]),
+    )
+  })
+
+  it('shows a hint when no store accounts exist in the WPS spreadsheet modal', async () => {
+    const api = stubWorkbench()
+    const wpsAccount: Account = {
+      ...ACCOUNT, id: 'builtin-wps-account', categoryId: 'builtin-category-wps',
+      name: 'WPS', profileDirName: 'WPS', defaultLoginUrl: 'https://www.kdocs.cn/',
+    }
+    api.accounts.list.mockResolvedValue([ACCOUNT, wpsAccount])
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+    await screen.findByText('聚水潭一号')
+    await user.click(within(screen.getByRole('navigation', { name: '账号分类' })).getByRole('button', { name: 'WPS' }))
+    await user.click(screen.getByRole('button', { name: '管理在线表格' }))
+    const dialog = await screen.findByRole('dialog', { name: 'WPS 在线表格' })
+    expect(within(dialog).getByText('请先在店铺账号分类中创建店铺账号')).toBeInTheDocument()
+  })
+
 })

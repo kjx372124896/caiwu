@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
 import type { Account, LoginStatus } from '../../../core/accounts/accounts'
 import type { Category } from '../../../core/accounts/categories'
+import { WPS_ACCOUNT_ID, WPS_CATEGORY_ID } from '../../../core/accounts/wpsConstants'
 import Modal from '../components/Modal'
 
 const LOGIN_STATUS_LABELS: Record<LoginStatus, string> = {
@@ -14,6 +15,13 @@ type AccountModal =
   | { kind: 'delete-category'; category: Category }
   | { kind: 'create-account'; categoryName: string }
   | { kind: 'edit-account'; account: Account }
+  | { kind: 'wps-spreadsheets'; account: Account }
+
+interface WpsSpreadsheetDraft {
+  id?: string
+  storeAccountId: string
+  url: string
+}
 
 export default function AccountsPage(): JSX.Element {
   const [categories, setCategories] = useState<Category[]>([])
@@ -25,6 +33,8 @@ export default function AccountsPage(): JSX.Element {
   const [name, setName] = useState('')
   const [editName, setEditName] = useState('')
   const [editDefaultLoginUrl, setEditDefaultLoginUrl] = useState('')
+  const [wpsRows, setWpsRows] = useState<WpsSpreadsheetDraft[]>([])
+  const [wpsLoading, setWpsLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
@@ -147,8 +157,50 @@ export default function AccountsPage(): JSX.Element {
     })
   }
 
+  const openWpsModal = async (account: Account): Promise<void> => {
+    setError(null)
+    setWpsRows([])
+    setModal({ kind: 'wps-spreadsheets', account })
+    setWpsLoading(true)
+    try {
+      const rows = await window.workbench.wpsSpreadsheets.list({ accountId: account.id })
+      if (!mountedRef.current) return
+      setWpsRows(rows.map((row) => ({ id: row.id, storeAccountId: row.storeAccountId, url: row.url })))
+    } catch (err) {
+      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (mountedRef.current) setWpsLoading(false)
+    }
+  }
+
+  const handleSaveWps = async (event: FormEvent<HTMLFormElement>, account: Account): Promise<void> => {
+    event.preventDefault()
+    await runAction(async () => {
+      await window.workbench.wpsSpreadsheets.replaceForAccount(
+        account.id,
+        wpsRows.map((row) => ({
+          ...(row.id ? { id: row.id } : {}),
+          storeAccountId: row.storeAccountId,
+          url: row.url,
+        })),
+      )
+      if (!mountedRef.current) return
+      setModal(null)
+      setWpsRows([])
+      await reload(activeCategoryId)
+    })
+  }
+
   const activeCategory = categories.find((category) => category.id === activeCategoryId)
+  const isWpsCategory =
+    activeCategory?.id === WPS_CATEGORY_ID || activeCategory?.name === 'WPS'
   const filteredAccounts = accounts.filter((account) => account.categoryId === activeCategoryId)
+  const storeCategory = categories.find(
+    (category) => category.id === 'builtin-category-store' || category.name === '店铺账号',
+  )
+  const storeAccounts = storeCategory
+    ? accounts.filter((account) => account.categoryId === storeCategory.id)
+    : []
 
   return (
     <section className="accounts-page">
@@ -201,15 +253,17 @@ export default function AccountsPage(): JSX.Element {
             {activeCategory && <span className="current-category">当前分类：{activeCategory.name}</span>}
           </div>
           <div className="toolbar">
-            <button
-              type="button"
-              className="primary-button"
-              disabled={busy || !activeCategory}
-              onClick={() => {
-                setName('')
-                openModal({ kind: 'create-account', categoryName: activeCategory?.name ?? '' })
-              }}
-            >新增账号</button>
+            {!isWpsCategory && (
+              <button
+                type="button"
+                className="primary-button"
+                disabled={busy || !activeCategory}
+                onClick={() => {
+                  setName('')
+                  openModal({ kind: 'create-account', categoryName: activeCategory?.name ?? '' })
+                }}
+              >新增账号</button>
+            )}
           </div>
         </div>
 
@@ -236,17 +290,24 @@ export default function AccountsPage(): JSX.Element {
                         <td><span className={`badge status-${account.loginStatus}`}>{LOGIN_STATUS_LABELS[account.loginStatus] ?? account.loginStatus}</span></td>
                         <td><code>{account.profileDirName}</code></td>
                         <td className="row-actions">
-                          <button type="button" disabled={busy} onClick={() => {
-                            setEditName(account.name)
-                            setEditDefaultLoginUrl(account.defaultLoginUrl)
-                            openModal({ kind: 'edit-account', account })
-                          }}>编辑</button>
+                          {account.id !== WPS_ACCOUNT_ID && (
+                            <button type="button" disabled={busy} onClick={() => {
+                              setEditName(account.name)
+                              setEditDefaultLoginUrl(account.defaultLoginUrl)
+                              openModal({ kind: 'edit-account', account })
+                            }}>编辑</button>
+                          )}
                           <button type="button" disabled={busy} onClick={() => void runAction(() => window.workbench.accounts.openEnv(account.id))}>打开环境</button>
                           <button type="button" disabled={busy} onClick={() => void runAction(async () => {
                             await window.workbench.accounts.refreshLoginStatus(account.id)
                             await reload(activeCategoryId)
                           })}>刷新登录状态</button>
-                          <button type="button" disabled={busy} onClick={() => void handleRemove(account)}>删除</button>
+                          {account.id === WPS_ACCOUNT_ID && (
+                            <button type="button" disabled={busy} onClick={() => void openWpsModal(account)}>管理在线表格</button>
+                          )}
+                          {account.id !== WPS_ACCOUNT_ID && (
+                            <button type="button" disabled={busy} onClick={() => void handleRemove(account)}>删除</button>
+                          )}
                         </td>
                       </tr>
                     </Fragment>
@@ -309,6 +370,75 @@ export default function AccountsPage(): JSX.Element {
             <div className="modal-actions">
               <button type="button" disabled={busy} onClick={closeModal}>取消</button>
               <button type="submit" disabled={busy || !name.trim()}>{busy ? '保存中…' : '保存'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {modal?.kind === 'wps-spreadsheets' && (
+        <Modal title="WPS 在线表格" onClose={closeModal} closeDisabled={busy || wpsLoading}>
+          {error && <div className="error-banner" role="alert">{error}</div>}
+          <form
+            className="modal-form"
+            aria-label="WPS 在线表格"
+            onSubmit={(e) => void handleSaveWps(e, modal.account)}
+          >
+            <p className="form-hint">所有在线表格共用内置 WPS 环境的登录状态，每份表格对应一个店铺账号。</p>
+            {storeAccounts.length === 0 && (
+              <p className="form-hint">请先在店铺账号分类中创建店铺账号</p>
+            )}
+            {wpsLoading ? (
+              <p className="empty-hint">加载中…</p>
+            ) : (
+              wpsRows.map((row, index) => (
+                <div className="form-row wps-spreadsheet-row" key={row.id ?? `new-${index}`}>
+                  <input
+                    aria-label={`在线表格链接 ${index + 1}`}
+                    type="text"
+                    inputMode="url"
+                    placeholder="https://www.kdocs.cn/l/…"
+                    disabled={busy}
+                    value={row.url}
+                    onChange={(event) =>
+                      setWpsRows((current) =>
+                        current.map((item, i) => (i === index ? { ...item, url: event.target.value } : item)),
+                      )
+                    }
+                  />
+                  <select
+                    aria-label={`对应店铺 ${index + 1}`}
+                    disabled={busy}
+                    value={row.storeAccountId}
+                    onChange={(event) =>
+                      setWpsRows((current) =>
+                        current.map((item, i) =>
+                          i === index ? { ...item, storeAccountId: event.target.value } : item,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="">选择店铺</option>
+                    {storeAccounts.map((store) => (
+                      <option key={store.id} value={store.id}>{store.name}</option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    aria-label={`删除在线表格 ${index + 1}`}
+                    disabled={busy}
+                    onClick={() => setWpsRows((current) => current.filter((_, i) => i !== index))}
+                  >删除</button>
+                </div>
+              ))
+            )}
+            <div className="modal-actions">
+              <button
+                type="button"
+                disabled={busy || wpsLoading || storeAccounts.length === 0}
+                onClick={() => setWpsRows((current) => [...current, { storeAccountId: '', url: '' }])}
+              >＋ 新增在线表格</button>
+              <button type="button" disabled={busy} onClick={closeModal}>取消</button>
+              <button type="submit" disabled={busy || wpsLoading}>保存</button>
             </div>
           </form>
         </Modal>
