@@ -1,7 +1,8 @@
-import type { DatasetDef } from '../../data/datasets'
 import type { CollectionItem } from '../types'
+import { alibabaOrdersItem } from './alibabaOrders'
 import { jstOrdersItem } from './jstOrders'
-import { jstRefundsItem } from './jstRefunds'
 
-export const BUILTIN_COLLECTION_ITEMS: CollectionItem[] = [jstOrdersItem, jstRefundsItem]
-export const BUILTIN_DATASETS: DatasetDef[] = BUILTIN_COLLECTION_ITEMS.flatMap((item) => item.datasets)
+export { alibabaOrdersItem } from './alibabaOrders'
+export { jstOrdersItem } from './jstOrders'
+
+export const BUILTIN_COLLECTION_ITEMS: CollectionItem[] = [jstOrdersItem, alibabaOrdersItem]

@@ -6,6 +6,7 @@ import { formatCents } from '../../../core/money'
 import type { StatBinding } from '../../../core/statistics/bindings'
 import type { Disposition, ExceptionRow, LatestStatRun } from '../../../core/statistics/runner'
 import type { StatItemInfo } from '../../../core/statistics/types'
+import MonthPicker from '../components/MonthPicker'
 import { lastMonth } from '../utils'
 
 interface ItemDraft {
@@ -505,13 +506,7 @@ export default function StatisticsPage(): JSX.Element {
         <h2>财务统计</h2>
         <div className="toolbar collection-toolbar statistics-toolbar">
           <label htmlFor="statistics-period">账期</label>
-          <input
-            id="statistics-period"
-            className="period-input"
-            value={period}
-            placeholder="YYYY-MM"
-            onChange={(e) => setPeriod(e.target.value)}
-          />
+          <MonthPicker id="statistics-period" value={period} onChange={setPeriod} />
           <label htmlFor="statistics-store">店铺</label>
           <select
             id="statistics-store"

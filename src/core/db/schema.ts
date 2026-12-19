@@ -1,4 +1,99 @@
-export const MIGRATIONS: { version: number; sql: string }[] = [
+import { DEFAULT_JST_EXPORT_FIELDS } from '../collection/items/jstExportConfig'
+import type { Db } from './database'
+
+export interface Migration {
+  version: number
+  sql: string
+  up?: (db: Db) => void
+}
+
+const JST_ORDERS_ITEM_ID = 'jst-orders'
+const JST_ORDERS_DATA_TABLE = 'jst_orders_data'
+const COLLECTION_SYSTEM_COLUMNS = ['_wb_row_id', '_wb_raw_file_id', '_wb_account_id', '_wb_period']
+
+function quoteIdent(name: string): string {
+  return '"' + name.replace(/"/g, '""') + '"'
+}
+
+/**
+ * 迁移 v7：聚水潭订单数据表早期由报表 JSON 接口采集，旧接口字段混入
+ * `jst_orders_data`；新采集流程走 exportOrder 导出（字段清单为
+ * DEFAULT_JST_EXPORT_FIELDS）。这里重建数据表并改写元数据，只保留系统列与
+ * 新采集流程字段，旧字段对应的列被移除，已有行中保留字段的值照常保留。
+ */
+function removeLegacyJstOrderFields(db: Db): void {
+  const desired = [...DEFAULT_JST_EXPORT_FIELDS]
+  const desiredSet = new Set(desired)
+  const systemSet = new Set(COLLECTION_SYSTEM_COLUMNS)
+  const table = JST_ORDERS_DATA_TABLE
+
+  const tableExists =
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !==
+    undefined
+
+  let allowedColumns = desired
+  if (tableExists) {
+    const existing = (
+      db.prepare(`PRAGMA table_info(${quoteIdent(table)})`).all() as { name: string }[]
+    ).map((row) => row.name)
+    const existingSet = new Set(existing)
+    const obsolete = existing.filter((name) => !systemSet.has(name) && !desiredSet.has(name))
+    allowedColumns = desired.filter((name) => existingSet.has(name))
+
+    if (obsolete.length > 0) {
+      const tmp = `${table}__cleanup`
+      db.exec(`DROP TABLE IF EXISTS ${quoteIdent(tmp)}`)
+      const definitions = [
+        '"_wb_row_id" INTEGER PRIMARY KEY AUTOINCREMENT',
+        '"_wb_raw_file_id" TEXT NOT NULL',
+        '"_wb_account_id" TEXT NOT NULL',
+        '"_wb_period" TEXT NOT NULL',
+        ...allowedColumns.map(quoteIdent),
+      ]
+      db.exec(`CREATE TABLE ${quoteIdent(tmp)} (${definitions.join(', ')})`)
+
+      const copyColumns = [
+        ...COLLECTION_SYSTEM_COLUMNS.filter((name) => existingSet.has(name)),
+        ...allowedColumns,
+      ]
+      if (copyColumns.length > 0) {
+        const columnList = copyColumns.map(quoteIdent).join(', ')
+        db.exec(
+          `INSERT INTO ${quoteIdent(tmp)} (${columnList})
+           SELECT ${columnList} FROM ${quoteIdent(table)}`,
+        )
+      }
+      db.exec(`DROP TABLE ${quoteIdent(table)}`)
+      db.exec(`ALTER TABLE ${quoteIdent(tmp)} RENAME TO ${quoteIdent(table)}`)
+    }
+  }
+
+  const meta = db
+    .prepare('SELECT columns_json FROM collection_item_tables WHERE item_id = ?')
+    .get(JST_ORDERS_ITEM_ID) as { columns_json: string } | undefined
+  if (!meta) return
+
+  let metaColumns: string[] = []
+  try {
+    const parsed: unknown = JSON.parse(meta.columns_json)
+    if (Array.isArray(parsed)) {
+      metaColumns = parsed.filter((entry): entry is string => typeof entry === 'string')
+    }
+  } catch {
+    metaColumns = []
+  }
+  const metaColumnSet = new Set(metaColumns)
+  const allowedSet = new Set(allowedColumns)
+  const nextColumns = desired.filter(
+    (name) => allowedSet.has(name) && (tableExists || metaColumnSet.has(name)),
+  )
+  db.prepare('UPDATE collection_item_tables SET columns_json = ? WHERE item_id = ?').run(
+    JSON.stringify(nextColumns),
+    JST_ORDERS_ITEM_ID,
+  )
+}
+
+export const MIGRATIONS: Migration[] = [
   {
     version: 1,
     sql: `
@@ -140,5 +235,38 @@ CREATE INDEX idx_jst_orders_period ON jst_orders(period);
 CREATE INDEX idx_jst_refunds_period ON jst_refunds(period);
 CREATE INDEX idx_stat_exceptions_scope ON statistics_exceptions(item_id, period, is_open);
 `,
+  },
+  {
+    version: 3,
+    sql: `
+ALTER TABLE accounts ADD COLUMN default_login_url TEXT NOT NULL DEFAULT '';
+`,
+  },
+  {
+    version: 4,
+    sql: `
+ALTER TABLE account_categories ADD COLUMN is_builtin INTEGER NOT NULL DEFAULT 0;
+`,
+  },
+  {
+    version: 5,
+    sql: `
+CREATE TABLE collection_item_tables (
+  item_id TEXT PRIMARY KEY, table_name TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+  columns_json TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL);
+`,
+  },
+  {
+    version: 6,
+    sql: `
+DELETE FROM collection_bindings WHERE item_id = 'jst-refunds';
+DELETE FROM collection_item_tables WHERE item_id = 'jst-refunds';
+DROP TABLE IF EXISTS "jst_refunds_data";
+`,
+  },
+  {
+    version: 7,
+    sql: '',
+    up: removeLegacyJstOrderFields,
   },
 ]

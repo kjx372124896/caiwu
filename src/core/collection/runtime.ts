@@ -154,7 +154,8 @@ export function runEgoScript(opts: {
 
     child.on('close', (code) => {
       if (settled) return
-      const marked = parseResultMarker(stdout)
+      // Windows EGO CLI forwards script console output to stderr when handles are piped.
+      const marked = parseResultMarker(stdout) ?? parseResultMarker(stderr)
       let result: ScriptResult
       if (marked) {
         result = normalizeMarkerResult(marked, stderr)

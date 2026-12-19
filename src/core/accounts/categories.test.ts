@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { type Db, migrate, openDatabase } from '../db/database'
-import { createCategoryService, type CategoryService } from './categories'
+import { BUILTIN_CATEGORIES, createCategoryService, seedBuiltInCategories, type CategoryService } from './categories'  // built-in metadata
 
 const T0 = '2026-01-01T00:00:00.000Z'
 
@@ -45,11 +45,52 @@ function insertAccount(db: Db, id: string, categoryId: string, name = '测试账
   ).run(id, categoryId, name, `${categoryId}-${id}-000000`, T0, T0)
 }
 
+describe('built-in categories', () => {
+  it('seeds exactly the four built-in categories in order', () => {
+    const h = setup()
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    expect(h.svc.list()).toEqual([
+      { id: BUILTIN_CATEGORIES[0].id, name: '聚水潭', profilePrefix: 'jst', sortOrder: 1, isBuiltin: true },
+      { id: BUILTIN_CATEGORIES[1].id, name: '店铺账号', profilePrefix: 'store', sortOrder: 2, isBuiltin: true },
+      { id: BUILTIN_CATEGORIES[2].id, name: '采购支付宝', profilePrefix: 'alipay', sortOrder: 3, isBuiltin: true },
+      { id: BUILTIN_CATEGORIES[3].id, name: '阿里巴巴', profilePrefix: 'alibaba', sortOrder: 4, isBuiltin: true },
+    ])
+    expect(h.db.prepare('SELECT created_at, updated_at FROM account_categories WHERE id = ?').get(
+      BUILTIN_CATEGORIES[0].id,
+    )).toEqual({ created_at: T0, updated_at: T0 })
+  })
+
+  it('is idempotent and keeps custom categories after the built-ins', () => {
+    const h = setup()
+    const customA = h.svc.create({ name: '自建分类A' })
+    const existingStore = h.svc.create({ name: '店铺账号', profilePrefix: 'custom-store' })
+    const customB = h.svc.create({ name: '自建分类B' })
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    const first = h.svc.list()
+    expect(first.map((category) => category.name)).toEqual([
+      '聚水潭', '店铺账号', '采购支付宝', '阿里巴巴', '自建分类A', '自建分类B',
+    ])
+    expect(first[1].id).toBe(existingStore.id)
+    expect(first[1].profilePrefix).toBe('custom-store')
+    expect(first[1].isBuiltin).toBe(true)
+    expect(first[4].id).toBe(customA.id)
+    expect(first[4].isBuiltin).toBe(false)
+    expect(first[5].id).toBe(customB.id)
+    expect(first[5].isBuiltin).toBe(false)
+    expect(first.map((category) => category.sortOrder)).toEqual([1, 2, 3, 4, 5, 6])
+
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    expect(h.svc.list()).toEqual(first)
+    const next = h.svc.create({ name: '后续自建分类' })
+    expect(next.sortOrder).toBe(7)
+  })
+})
+
 describe('category service – categories', () => {
   it('create defaults profilePrefix to acct, trims name, assigns sort_order and timestamps', () => {
     const h = setup()
     const c1 = h.svc.create({ name: '  聚水潭  ' })
-    expect(c1).toEqual({ id: 'id-1', name: '聚水潭', profilePrefix: 'acct', sortOrder: expect.any(Number) })
+    expect(c1).toEqual({ id: 'id-1', name: '聚水潭', profilePrefix: 'acct', sortOrder: expect.any(Number), isBuiltin: false })
     expect(h.svc.get(c1.id)).toEqual(c1)
     const dbRow = row<{ created_at: string; updated_at: string; profile_prefix: string }>(
       h.db,
@@ -436,6 +477,29 @@ describe('category service – relations', () => {
 })
 
 describe('category service – remove protection', () => {
+  it('refuses to remove any of the four built-in categories', () => {
+    const h = setup()
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    const builtIns = h.svc.list()
+    expect(builtIns).toHaveLength(4)
+    for (const category of builtIns) {
+      expect(category.isBuiltin).toBe(true)
+      expect(() => h.svc.remove(category.id)).toThrow('内置分类不能删除')
+    }
+    expect(h.svc.list()).toEqual(builtIns)
+  })
+
+  it('allows removing a user-added category while keeping the built-ins', () => {
+    const h = setup()
+    seedBuiltInCategories(h.db, { now: () => new Date(T0) })
+    const custom = h.svc.create({ name: '自建分类' })
+    expect(custom.isBuiltin).toBe(false)
+    h.svc.remove(custom.id)
+    expect(h.svc.list().map((category) => category.name)).toEqual([
+      '聚水潭', '店铺账号', '采购支付宝', '阿里巴巴',
+    ])
+  })
+
   it('refuses to remove a category that still has accounts', () => {
     const h = setup()
     const cat = h.svc.create({ name: '店铺' })

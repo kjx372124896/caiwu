@@ -1,28 +1,18 @@
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { writeCollectionRows } from '../collection/tables'
 import { type Db, migrate, openDatabase } from '../db/database'
 import {
-  createDatasetRegistry,
   getRawFilePath,
+  listCollectionDatasets,
   listRawFiles,
   queryDataset,
   type DatasetDef,
 } from './datasets'
 
 const T0 = '2026-01-01T00:00:00.000Z'
-
-const ordersDef: DatasetDef = {
-  id: 'jst-orders',
-  title: '聚水潭订单明细',
-  itemId: 'jst-orders',
-  table: 'jst_orders',
-  columns: [
-    { key: 'store_name', label: '店铺', kind: 'text' },
-    { key: 'order_no', label: '订单号', kind: 'text' },
-    { key: 'amount_cents', label: '金额', kind: 'money' },
-  ],
-}
+const NOW = '2026-12-18T10:00:00.000Z'
 
 interface RawSeed {
   id: string
@@ -44,7 +34,7 @@ function seedRawFile(db: Db, seed: RawSeed): void {
      VALUES (?, ?, ?, ?, ?, 'account', ?, ?, ?, ?, ?)`,
   ).run(
     seed.id,
-    seed.path ?? `C:/raw/${seed.id}.xlsx`,
+    seed.path ?? `C:/raw/${seed.id}.json`,
     seed.sha256 ?? `sha-${seed.id}`,
     seed.source ?? 'jst-orders',
     seed.period ?? '2026-11',
@@ -53,37 +43,6 @@ function seedRawFile(db: Db, seed: RawSeed): void {
     seed.isCurrent === false ? 0 : 1,
     seed.parseStatus ?? 'done',
     seed.importedAt ?? '2026-11-01T00:00:00.000Z',
-  )
-}
-
-let orderSeq = 0
-
-function seedOrder(
-  db: Db,
-  rawFileId: string,
-  row: {
-    storeName?: string
-    orderNo?: string
-    bizDate?: string
-    amountCents?: number
-    expenseCents?: number
-    period?: string
-    accountId?: string
-  } = {},
-): void {
-  db.prepare(
-    `INSERT INTO jst_orders
-       (raw_file_id, account_id, period, store_name, order_no, biz_date, amount_cents, expense_cents, raw_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}')`,
-  ).run(
-    rawFileId,
-    row.accountId ?? 'acc-1',
-    row.period ?? '2026-11',
-    row.storeName ?? '联调店',
-    row.orderNo ?? `A${++orderSeq}`,
-    row.bizDate ?? '2026-11-01',
-    row.amountCents ?? 10000,
-    row.expenseCents ?? 0,
   )
 }
 
@@ -101,75 +60,108 @@ function seedCategory(db: Db): void {
   ).run(T0, T0)
 }
 
-describe('createDatasetRegistry', () => {
-  const freshDef = (): DatasetDef => ({
-    ...ordersDef,
-    columns: ordersDef.columns.map((c) => ({ ...c })),
+function writeRows(
+  db: Db,
+  input: {
+    rawFileId: string
+    period: string
+    rows: Record<string, unknown>[]
+    itemId?: string
+    tableName?: string
+    title?: string
+  },
+): DatasetDef {
+  writeCollectionRows(db, {
+    itemId: input.itemId ?? 'jst-orders',
+    tableName: input.tableName ?? 'jst_orders_data',
+    title: input.title ?? '聚水潭订单明细',
+    rawFileId: input.rawFileId,
+    accountId: 'acc-1',
+    period: input.period,
+    rows: input.rows,
+    now: NOW,
+  })
+  return listCollectionDatasets(db).find((def) => def.id === (input.itemId ?? 'jst-orders'))!
+}
+
+describe('listCollectionDatasets', () => {
+  let db: Db
+
+  beforeEach(() => {
+    db = openDatabase(':memory:')
+    migrate(db)
   })
 
-  it('registers, gets and lists dataset definitions', () => {
-    const registry = createDatasetRegistry()
-    const def = freshDef()
-    registry.register(def)
-
-    expect(registry.get('jst-orders')).toEqual(def)
-    expect(registry.list()).toEqual([def])
-
-    // list() returns a copy; mutating it does not change the registry.
-    const listed = registry.list()
-    listed.pop()
-    expect(registry.list()).toHaveLength(1)
+  afterEach(() => {
+    db.close()
   })
 
-  it('rejects a duplicate dataset id', () => {
-    const registry = createDatasetRegistry()
-    registry.register(freshDef())
-    expect(() => registry.register(freshDef())).toThrow(/重复/)
-    expect(registry.list()).toHaveLength(1)
+  it('returns no datasets before anything is collected', () => {
+    expect(listCollectionDatasets(db)).toEqual([])
   })
 
-  it('validates id, table and column keys against lowercase identifiers', () => {
-    expect(() => createDatasetRegistry().register({ ...freshDef(), table: 'Jst; DROP' })).toThrow(/数据表/)
-    expect(() => createDatasetRegistry().register({ ...freshDef(), table: 'Jst_Orders' })).toThrow(/数据表/)
-    expect(() => createDatasetRegistry().register({ ...freshDef(), table: 'jst-orders' })).toThrow(/数据表/)
-    expect(() => createDatasetRegistry().register({ ...freshDef(), table: '1orders' })).toThrow(/数据表/)
-    expect(() => createDatasetRegistry().register({ ...freshDef(), table: '' })).toThrow(/数据表/)
-    expect(() => createDatasetRegistry().register({ ...freshDef(), id: 'Jst-Orders' })).toThrow(/数据集 id/)
-    expect(() => createDatasetRegistry().register({ ...freshDef(), id: 'jst orders' })).toThrow(/数据集 id/)
-    expect(() =>
-      createDatasetRegistry().register({
-        ...freshDef(),
-        columns: [{ key: 'Amount_Cents', label: '金额', kind: 'money' }],
-      }),
-    ).toThrow(/列名/)
-    expect(() =>
-      createDatasetRegistry().register({
-        ...freshDef(),
-        columns: [{ key: 'amount_cents); DROP TABLE raw_files; --', label: '金额', kind: 'money' }],
-      }),
-    ).toThrow(/列名/)
+  it('derives dataset definitions from collection_item_tables metadata', () => {
+    seedRawFile(db, { id: 'rf-1' })
+    writeRows(db, {
+      rawFileId: 'rf-1',
+      period: '2026-11',
+      rows: [{ 内部订单号: 1, 店铺: '店' }],
+    })
+    writeCollectionRows(db, {
+      itemId: 'other',
+      tableName: 'other_data',
+      title: '其他数据',
+      rawFileId: 'rf-1',
+      accountId: 'acc-1',
+      period: '2026-11',
+      rows: [{ x: 1 }],
+      now: NOW,
+    })
 
-    const registry = createDatasetRegistry()
-    expect(() => registry.register({ ...freshDef(), table: 'Jst; DROP' })).toThrow()
-    expect(registry.list()).toEqual([])
-  })
-
-  it('throws a descriptive error for unknown ids', () => {
-    const registry = createDatasetRegistry()
-    expect(() => registry.get('missing')).toThrow(/未注册的数据集/)
+    expect(listCollectionDatasets(db)).toEqual([
+      {
+        id: 'jst-orders',
+        title: '聚水潭订单明细',
+        itemId: 'jst-orders',
+        table: 'jst_orders_data',
+        columns: [
+          { key: '内部订单号', label: '内部订单号', kind: 'text' },
+          { key: '店铺', label: '店铺', kind: 'text' },
+        ],
+      },
+      {
+        id: 'other',
+        title: '其他数据',
+        itemId: 'other',
+        table: 'other_data',
+        columns: [{ key: 'x', label: 'x', kind: 'text' }],
+      },
+    ])
   })
 })
 
 describe('queryDataset', () => {
   let db: Db
+  let def: DatasetDef
 
   beforeEach(() => {
     db = openDatabase(':memory:')
     migrate(db)
     seedRawFile(db, { id: 'rf-cur', isCurrent: true, importedAt: '2026-11-02T10:00:00.000Z' })
     seedRawFile(db, { id: 'rf-old', isCurrent: false, importedAt: '2026-11-01T10:00:00.000Z' })
-    seedOrder(db, 'rf-cur', { storeName: '联调店', orderNo: 'A1', amountCents: 10000, expenseCents: 1000 })
-    seedOrder(db, 'rf-old', { storeName: '联调店', orderNo: 'A0', amountCents: 999 })
+    writeRows(db, {
+      rawFileId: 'rf-old',
+      period: '2026-11',
+      rows: [{ 店铺: '联调店', 订单号: 'A0', 金额: 999 }],
+    })
+    def = writeRows(db, {
+      rawFileId: 'rf-cur',
+      period: '2026-11',
+      rows: [
+        { 店铺: '联调店', 订单号: 'A1', 金额: 10000, 备注: null },
+        { 店铺: '测试店', 订单号: 'A2', 金额: 2550, 备注: '取消' },
+      ],
+    })
   })
 
   afterEach(() => {
@@ -177,129 +169,150 @@ describe('queryDataset', () => {
   })
 
   it('returns only rows linked to current raw files, echoes columns and reports total', () => {
-    const result = queryDataset(db, ordersDef)
+    const result = queryDataset(db, def)
 
-    expect(result.columns).toEqual(ordersDef.columns)
-    expect(result.total).toBe(1)
-    expect(result.rows).toEqual([{ store_name: '联调店', order_no: 'A1', amount_cents: 10000 }])
-    expect(Object.keys(result.rows[0])).toEqual(['store_name', 'order_no', 'amount_cents'])
+    expect(result.columns).toEqual(def.columns)
+    expect(result.total).toBe(2)
+    expect(result.rows).toEqual([
+      { 店铺: '测试店', 订单号: 'A2', 金额: 2550, 备注: '取消' },
+      { 店铺: '联调店', 订单号: 'A1', 金额: 10000, 备注: null },
+    ])
+    expect(Object.keys(result.rows[0])).toEqual(['店铺', '订单号', '金额', '备注'])
   })
 
   it('filters by period and returns every period when omitted', () => {
     seedRawFile(db, { id: 'rf-oct', period: '2026-10', importedAt: '2026-10-02T10:00:00.000Z' })
-    seedOrder(db, 'rf-oct', { storeName: '测试店', orderNo: 'B1', period: '2026-10', amountCents: 500 })
+    writeRows(db, {
+      rawFileId: 'rf-oct',
+      period: '2026-10',
+      rows: [{ 店铺: '测试店', 订单号: 'B1', 金额: 500 }],
+    })
 
-    expect(queryDataset(db, ordersDef).total).toBe(2)
+    expect(queryDataset(db, def).total).toBe(3)
 
-    const nov = queryDataset(db, ordersDef, { period: '2026-11' })
-    expect(nov.total).toBe(1)
-    expect(nov.rows.map((r) => r.order_no)).toEqual(['A1'])
+    const nov = queryDataset(db, def, { period: '2026-11' })
+    expect(nov.total).toBe(2)
+    expect(nov.rows.map((r) => r.订单号)).toEqual(['A2', 'A1'])
 
-    const oct = queryDataset(db, ordersDef, { period: '2026-10' })
+    const oct = queryDataset(db, def, { period: '2026-10' })
     expect(oct.total).toBe(1)
-    expect(oct.rows).toEqual([{ store_name: '测试店', order_no: 'B1', amount_cents: 500 }])
+    expect(oct.rows[0]).toEqual({ 店铺: '测试店', 订单号: 'B1', 金额: 500, 备注: null })
 
-    expect(queryDataset(db, ordersDef, { period: '2026-09' })).toEqual({
-      columns: ordersDef.columns,
+    expect(queryDataset(db, def, { period: '2026-09' })).toEqual({
+      columns: def.columns,
       rows: [],
       total: 0,
     })
   })
 
-  it('applies substring filters to text and numeric columns, ANDs them and ignores blank values', () => {
-    seedRawFile(db, { id: 'rf-cur2', importedAt: '2026-11-03T10:00:00.000Z' })
-    seedOrder(db, 'rf-cur2', { storeName: '测试店', orderNo: 'A2', amountCents: 2550 })
+  it('searches keywords across every data column and combines with period', () => {
+    seedRawFile(db, { id: 'rf-oct', period: '2026-10', importedAt: '2026-10-02T10:00:00.000Z' })
+    writeRows(db, {
+      rawFileId: 'rf-oct',
+      period: '2026-10',
+      rows: [{ 店铺: '测试店', 订单号: 'B1', 金额: 500 }],
+    })
 
-    const byStore = queryDataset(db, ordersDef, { filters: { store_name: '联调' } })
+    expect(queryDataset(db, def, { keyword: '联调' }).rows.map((r) => r.订单号)).toEqual(['A1'])
+    expect(queryDataset(db, def, { keyword: 'A2' }).rows.map((r) => r.订单号)).toEqual(['A2'])
+    // Numbers are matched as text too.
+    expect(queryDataset(db, def, { keyword: '255' }).rows.map((r) => r.订单号)).toEqual(['A2'])
+    expect(queryDataset(db, def, { keyword: '不存在的词' })).toMatchObject({ rows: [], total: 0 })
+    expect(queryDataset(db, def, { keyword: '' }).total).toBe(3)
+    expect(queryDataset(db, def, { period: '2026-10', keyword: '联调' }).total).toBe(0)
+    expect(queryDataset(db, def, { period: '2026-10', keyword: 'B1' }).total).toBe(1)
+  })
+
+  it('applies filters to columns and rejects unknown filter columns', () => {
+    const byStore = queryDataset(db, def, { filters: { 店铺: '联调' } })
     expect(byStore.total).toBe(1)
-    expect(byStore.rows.map((r) => r.order_no)).toEqual(['A1'])
-
-    expect(queryDataset(db, ordersDef, { filters: { store_name: '不存在' } })).toMatchObject({
-      rows: [],
-      total: 0,
-    })
-
-    // Numbers are matched as text, so the filter works on numeric/money columns too.
-    const byAmount = queryDataset(db, ordersDef, { filters: { amount_cents: '255' } })
-    expect(byAmount.total).toBe(1)
-    expect(byAmount.rows[0].order_no).toBe('A2')
-    expect(queryDataset(db, ordersDef, { filters: { amount_cents: '10000' } }).rows[0].order_no).toBe('A1')
-    expect(queryDataset(db, ordersDef, { filters: { amount_cents: '999' } }).total).toBe(0)
-
-    // Multiple filters are combined with AND.
-    expect(queryDataset(db, ordersDef, { filters: { store_name: '联调', order_no: 'A2' } }).total).toBe(0)
-    expect(queryDataset(db, ordersDef, { filters: { store_name: '联调', order_no: 'A1' } }).total).toBe(1)
-
-    // Blank filter values are ignored.
-    expect(queryDataset(db, ordersDef, { filters: { store_name: '', order_no: '' } }).total).toBe(2)
-    expect(queryDataset(db, ordersDef, { filters: { store_name: '' } }).total).toBe(2)
-    expect(queryDataset(db, ordersDef, { filters: {} }).total).toBe(2)
-  })
-
-  it('binds filter values as parameters and rejects unknown filter columns', () => {
-    expect(() => queryDataset(db, ordersDef, { filters: { nope: 'x' } })).toThrow(/未知过滤列/)
-    // Present in the table but not exposed as a dataset column.
-    expect(() => queryDataset(db, ordersDef, { filters: { account_id: 'acc-1' } })).toThrow(/未知过滤列/)
-    expect(() => queryDataset(db, ordersDef, { filters: { 'store_name" OR 1=1 --': 'x' } })).toThrow(
+    expect(byStore.rows[0].订单号).toBe('A1')
+    expect(queryDataset(db, def, { filters: { 店铺: '联调', 订单号: 'A2' } }).total).toBe(0)
+    expect(queryDataset(db, def, { filters: { 店铺: '联调', 订单号: 'A1' } }).total).toBe(1)
+    expect(queryDataset(db, def, { filters: { 店铺: '' } }).total).toBe(2)
+    expect(() => queryDataset(db, def, { filters: { nope: 'x' } })).toThrow(/未知过滤列/)
+    expect(() => queryDataset(db, def, { filters: { _wb_period: '2026-11' } })).toThrow(
       /未知过滤列/,
     )
 
-    const injected = queryDataset(db, ordersDef, { filters: { store_name: "%' OR '1'='1" } })
+    const injected = queryDataset(db, def, { filters: { 店铺: "%' OR '1'='1" } })
     expect(injected.rows).toEqual([])
     expect(injected.total).toBe(0)
-    expect(queryDataset(db, ordersDef).total).toBe(1)
   })
 
-  it('orders by id desc, defaults limit to 100, caps it at 500, applies offset and totals filtered rows', () => {
+  it('orders by row id desc, defaults limit to 100, caps it at 500 and applies offset', () => {
     seedRawFile(db, { id: 'rf-bulk' })
-    db.exec('BEGIN')
+    const rows: Record<string, unknown>[] = []
     for (let i = 1; i <= 520; i++) {
-      seedOrder(db, 'rf-bulk', { storeName: '测试店', orderNo: `B${String(i).padStart(3, '0')}` })
+      rows.push({ 店铺: '测试店', 订单号: `B${String(i).padStart(3, '0')}`, 金额: i })
     }
-    db.exec('COMMIT')
+    writeRows(db, { rawFileId: 'rf-bulk', period: '2026-11', rows })
 
-    const defaults = queryDataset(db, ordersDef)
-    expect(defaults.total).toBe(521)
+    const defaults = queryDataset(db, def)
+    expect(defaults.total).toBe(522)
     expect(defaults.rows).toHaveLength(100)
-    expect(defaults.rows[0].order_no).toBe('B520')
-    expect(defaults.rows[99].order_no).toBe('B421')
+    expect(defaults.rows[0].订单号).toBe('B520')
+    expect(defaults.rows[99].订单号).toBe('B421')
 
-    const capped = queryDataset(db, ordersDef, { limit: 10_000 })
-    expect(capped.total).toBe(521)
+    const capped = queryDataset(db, def, { limit: 10_000 })
+    expect(capped.total).toBe(522)
     expect(capped.rows).toHaveLength(500)
-    expect(capped.rows[0].order_no).toBe('B520')
 
-    const offset = queryDataset(db, ordersDef, { limit: 10, offset: 5 })
-    expect(offset.total).toBe(521)
-    expect(offset.rows).toHaveLength(10)
-    expect(offset.rows[0].order_no).toBe('B515')
-    expect(offset.rows[9].order_no).toBe('B506')
+    const offset = queryDataset(db, def, { limit: 10, offset: 5 })
+    expect(offset.rows[0].订单号).toBe('B515')
+    expect(offset.rows[9].订单号).toBe('B506')
 
-    const tail = queryDataset(db, ordersDef, { offset: 518 })
-    expect(tail.rows.map((r) => r.order_no)).toEqual(['B002', 'B001', 'A1'])
+    const tail = queryDataset(db, def, { offset: 520 })
+    expect(tail.rows.map((r) => r.订单号)).toEqual(['A2', 'A1'])
 
-    const beyond = queryDataset(db, ordersDef, { limit: 10, offset: 1000 })
+    const beyond = queryDataset(db, def, { limit: 10, offset: 1000 })
     expect(beyond.rows).toEqual([])
-    expect(beyond.total).toBe(521)
+    expect(beyond.total).toBe(522)
 
-    // total reflects the filtered set, not the returned page.
-    const filtered = queryDataset(db, ordersDef, { filters: { store_name: '联调' }, limit: 5 })
+    const filtered = queryDataset(db, def, { keyword: '联调', limit: 5 })
     expect(filtered.total).toBe(1)
     expect(filtered.rows).toHaveLength(1)
   })
 
-  it('refuses unsafe identifiers even when the definition was not registered', () => {
+  it('rejects unsafe table names, escapes column identifiers and handles empty-column tables', () => {
     expect(() =>
-      queryDataset(db, { ...ordersDef, table: 'jst_orders; DROP TABLE raw_files' }),
-    ).toThrow(/数据表/)
+      queryDataset(db, { ...def, table: 'jst_orders_data; DROP TABLE raw_files' }),
+    ).toThrow(/数据表名不合法/)
+    expect(() => queryDataset(db, { ...def, table: 'Jst_Orders_Data' })).toThrow(/数据表名不合法/)
+    expect(() => queryDataset(db, { ...def, table: '' })).toThrow(/数据表名不合法/)
+    expect(queryDataset(db, def).total).toBe(2)
+
+    // Column keys with quotes or SQL-looking text are quoted safely.
+    seedRawFile(db, { id: 'rf-quote' })
+    const quoted = writeRows(db, {
+      itemId: 'quoted',
+      tableName: 'quoted_data',
+      title: '引号表',
+      rawFileId: 'rf-quote',
+      period: '2026-12',
+      rows: [{ 'a"b': 'value' }],
+    })
+    expect(queryDataset(db, quoted, { keyword: 'value' }).rows).toEqual([{ 'a"b': 'value' }])
     expect(() =>
       queryDataset(db, {
-        ...ordersDef,
+        ...quoted,
         columns: [{ key: 'x" FROM raw_files --', label: 'x', kind: 'text' }],
       }),
-    ).toThrow(/列名/)
-    // Tables are untouched.
-    expect(queryDataset(db, ordersDef).total).toBe(1)
+    ).toThrow(/no such column/i)
+
+    seedRawFile(db, { id: 'rf-empty' })
+    writeCollectionRows(db, {
+      itemId: 'empty-item',
+      tableName: 'empty_item_data',
+      title: '空表',
+      rawFileId: 'rf-empty',
+      accountId: 'acc-1',
+      period: '2026-11',
+      rows: [],
+      now: NOW,
+    })
+    const emptyDef = listCollectionDatasets(db).find((item) => item.id === 'empty-item')!
+    expect(queryDataset(db, emptyDef)).toEqual({ columns: [], rows: [], total: 0 })
   })
 })
 
@@ -359,7 +372,7 @@ describe('listRawFiles', () => {
     expect(all.map((f) => f.id)).toEqual(['r2', 'r4', 'r3', 'r1'])
     expect(all[0]).toEqual({
       id: 'r2',
-      path: 'C:/raw/r2.xlsx',
+      path: 'C:/raw/r2.json',
       sha256: 'sha-r2',
       source: 'jst-refunds',
       period: '2026-11',
@@ -371,22 +384,20 @@ describe('listRawFiles', () => {
       importedAt: '2026-11-03T08:00:00.000Z',
       ownerName: '测试账号',
     })
-    // Missing account -> empty owner name.
     expect(all[1].ownerName).toBe('')
-    // Old (non-current) version still listed, with its account name and boolean flags.
     expect(all[2].isCurrent).toBe(false)
     expect(all[2].parseStatus).toBe('pending')
-    expect(all[2].ownerName).toBe('联调账号')
     expect(all[3].ownerName).toBe('联调账号')
   })
 
   it('filters by period and source when provided', () => {
     expect(listRawFiles(db, { period: '2026-11' }).map((f) => f.id)).toEqual(['r2', 'r1'])
     expect(listRawFiles(db, { source: 'jst-orders' }).map((f) => f.id)).toEqual(['r4', 'r1'])
-    expect(listRawFiles(db, { period: '2026-10', source: 'jst-orders' }).map((f) => f.id)).toEqual(['r4'])
+    expect(listRawFiles(db, { period: '2026-10', source: 'jst-orders' }).map((f) => f.id)).toEqual([
+      'r4',
+    ])
     expect(listRawFiles(db, { source: 'missing' })).toEqual([])
     expect(listRawFiles(db, { period: '2026-09' })).toEqual([])
-    // Blank filter values are treated as not provided.
     expect(listRawFiles(db, { period: '', source: '' })).toHaveLength(4)
     expect(listRawFiles(db, {})).toHaveLength(4)
   })
@@ -399,9 +410,9 @@ describe('getRawFilePath', () => {
   beforeEach(() => {
     db = openDatabase(':memory:')
     migrate(db)
-    seedRawFile(db, { id: 'r1', path: join(rawRoot, '2026-11', 'r1.xlsx') })
-    seedRawFile(db, { id: 'r2', path: join(rawRoot, '..', 'evil.xlsx') })
-    seedRawFile(db, { id: 'r3', path: `${rawRoot}-sibling/x.xlsx` })
+    seedRawFile(db, { id: 'r1', path: join(rawRoot, '2026-11', 'r1.json') })
+    seedRawFile(db, { id: 'r2', path: join(rawRoot, '..', 'evil.json') })
+    seedRawFile(db, { id: 'r3', path: `${rawRoot}-sibling/x.json` })
   })
 
   afterEach(() => {
@@ -409,7 +420,7 @@ describe('getRawFilePath', () => {
   })
 
   it('returns the resolved path for a raw file inside rawRoot', () => {
-    expect(getRawFilePath(db, rawRoot, 'r1')).toBe(resolve(join(rawRoot, '2026-11', 'r1.xlsx')))
+    expect(getRawFilePath(db, rawRoot, 'r1')).toBe(resolve(join(rawRoot, '2026-11', 'r1.json')))
   })
 
   it('rejects unknown raw file ids', () => {

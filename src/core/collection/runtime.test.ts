@@ -127,6 +127,37 @@ describe('runEgoScript', () => {
     expect(out.result.message).toBe('请先登录')
   })
 
+  it('finds the result marker on stderr because Windows EGO forwards script console output there', async () => {
+    const f = fakeSpawn()
+    const pending = runEgoScript({ script: 'x', spawnImpl: f.spawnImpl })
+    writeAndClose(
+      f.children[0],
+      '',
+      [
+        'some script log',
+        `${RESULT_MARKER}{"status":"ok","downloads":[{"path":"C:/tmp/a.json","name":"a.json"}]}`,
+        '[1 "space" closed]',
+      ].join('\r\n'),
+      0,
+    )
+    const out = await pending
+    expect(out.result.status).toBe('ok')
+    expect(out.result.downloads).toEqual([{ path: 'C:/tmp/a.json', name: 'a.json' }])
+  })
+
+  it('prefers a valid marker from stdout when both streams contain output', async () => {
+    const f = fakeSpawn()
+    const pending = runEgoScript({ script: 'x', spawnImpl: f.spawnImpl })
+    writeAndClose(
+      f.children[0],
+      `${RESULT_MARKER}{"status":"ok","downloads":[]}\n`,
+      'npm notice noise\n',
+      0,
+    )
+    const out = await pending
+    expect(out.result.status).toBe('ok')
+  })
+
   it('fails when no marker is printed, even with exit code 0', async () => {
     const f = fakeSpawn()
     const pending = runEgoScript({ script: 'x', spawnImpl: f.spawnImpl })

@@ -10,6 +10,7 @@ import type { StatBinding } from '../../../core/statistics/bindings'
 import type { LatestStatRun } from '../../../core/statistics/runner'
 import type { StatItemInfo } from '../../../core/statistics/types'
 import { lastMonth } from '../utils'
+import { pickPeriod } from '../test-utils'
 import StatisticsPage from './StatisticsPage'
 
 const ITEMS: StatItemInfo[] = [
@@ -31,7 +32,7 @@ const BINDINGS: StatBinding[] = [
 ]
 
 const CATEGORIES: Category[] = [
-  { id: 'cat-store', name: '店铺', profilePrefix: 'store', sortOrder: 0 },
+  { id: 'cat-store', name: '店铺', profilePrefix: 'store', sortOrder: 0, isBuiltin: true },
 ]
 
 function makeAccount(id: string, name: string): Account {
@@ -40,6 +41,7 @@ function makeAccount(id: string, name: string): Account {
     categoryId: 'cat-store',
     name,
     profileDirName: `store-acct-${id}`,
+    defaultLoginUrl: '',
     loginStatus: 'ready',
     note: '',
     createdAt: '2026-12-18T00:00:00.000Z',
@@ -229,9 +231,8 @@ describe('StatisticsPage', () => {
     const summary = await screen.findByRole('region', { name: '每店汇总' })
     await within(summary).findByText('联调店')
 
-    const periodInput = screen.getByLabelText('账期')
     const nextPeriod = lastMonth() === '2026-11' ? '2026-10' : '2026-11'
-    fireEvent.change(periodInput, { target: { value: nextPeriod } })
+    pickPeriod('账期', nextPeriod)
     await waitFor(() =>
       expect(api.statistics.latest).toHaveBeenCalledWith('store-sales-expense', nextPeriod),
     )
@@ -320,7 +321,7 @@ describe('StatisticsPage', () => {
     await waitFor(() => expect(api.statistics.run).toHaveBeenCalledWith({ period: lastMonth() }))
 
     const nextPeriod = lastMonth() === '2026-11' ? '2026-10' : '2026-11'
-    fireEvent.change(screen.getByLabelText('账期'), { target: { value: nextPeriod } })
+    pickPeriod('账期', nextPeriod)
     await screen.findByText('新账期异常')
 
     await act(async () => {

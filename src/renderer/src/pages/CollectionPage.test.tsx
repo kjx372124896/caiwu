@@ -8,47 +8,47 @@ import type { Account } from '../../../core/accounts/accounts'
 import type { Category } from '../../../core/accounts/categories'
 import type {
   CollectionBatch,
-  CollectionBatchSummary,
   CollectionBinding,
   CollectionRun,
 } from '../../../core/collection/runner'
 import type { CollectionItemInfo } from '../../../core/collection/types'
 import { formatDateTime, lastMonth } from '../utils'
+import { pickPeriod } from '../test-utils'
 import CollectionPage from './CollectionPage'
 
 const CATEGORIES: Category[] = [
-  { id: 'cat-jst', name: '聚水潭', profilePrefix: 'jst', sortOrder: 0 },
-  { id: 'cat-store', name: '店铺', profilePrefix: 'store', sortOrder: 1 },
+  { id: 'cat-jst', name: '聚水潭', profilePrefix: 'jst', sortOrder: 0, isBuiltin: true },
+  { id: 'cat-store', name: '店铺', profilePrefix: 'store', sortOrder: 1, isBuiltin: true },
 ]
 
 const ITEMS: CollectionItemInfo[] = [
   {
     id: 'jst-orders',
     name: '聚水潭-订单明细',
-    description: '采订单',
+    description: '采集聚水潭订单',
     categoryHint: '聚水潭',
-    paramFields: [
-      { key: 'storeColumn', label: '店铺列', kind: 'text', default: '店铺' },
-      { key: 'includeRefunds', label: '扣减', kind: 'boolean', default: true },
-    ],
-    datasets: [],
+    paramFields: [],
+    tableName: 'jst_orders_data',
+    tableTitle: '聚水潭订单明细',
+  },
+  {
+    id: 'jst-refunds',
+    name: '聚水潭-售后明细',
+    description: '采集聚水潭售后',
+    categoryHint: '聚水潭',
+    paramFields: [],
+    tableName: 'jst_refunds_data',
+    tableTitle: '聚水潭售后明细',
   },
 ]
-
-const EMPTY_BINDING: CollectionBinding = {
-  itemId: 'jst-orders',
-  categoryId: null,
-  accountIds: [],
-  params: { storeColumn: '店铺', includeRefunds: true },
-  enabled: true,
-}
 
 const ACCOUNTS: Account[] = [
   {
     id: 'acc1',
     categoryId: 'cat-jst',
-    name: '聚水潭一号',
-    profileDirName: 'jst-acct-111111',
+    name: '二组',
+    profileDirName: 'acct-acct-522273',
+    defaultLoginUrl: '',
     loginStatus: 'ready',
     note: '',
     createdAt: '2026-12-18T00:00:00.000Z',
@@ -60,11 +60,10 @@ const ACCOUNTS: Account[] = [
 
 function makeRun(
   overrides: Partial<CollectionRun> &
-    Pick<CollectionRun, 'id' | 'accountId' | 'accountName' | 'status'>,
+    Pick<CollectionRun, 'id' | 'itemId' | 'accountId' | 'accountName' | 'status'>,
 ): CollectionRun {
   return {
     batchId: 'b1',
-    itemId: 'jst-orders',
     itemName: '聚水潭-订单明细',
     message: '',
     logText: '',
@@ -84,116 +83,87 @@ const RUNNING_BATCH: CollectionBatch = {
   finishedAt: null,
   runs: [
     makeRun({
-      id: 'r1',
+      id: 'r-running',
+      itemId: 'jst-orders',
       accountId: 'acc1',
-      accountName: '聚水潭一号',
-      status: 'login_required',
-      message: '登录已失效',
+      accountName: '二组',
+      status: 'running',
     }),
-    makeRun({
-      id: 'r2',
-      accountId: 'acc2',
-      accountName: '聚水潭二号',
-      status: 'success',
-      message: '采集完成',
-      rowCounts: { orders: 12 },
-      parseErrors: [{ rowNumber: 3, message: '金额为空' }],
-    }),
-    makeRun({
-      id: 'r3',
-      accountId: 'acc3',
-      accountName: '聚水潭三号',
-      status: 'failed',
-      message: '页面超时',
-    }),
-    makeRun({ id: 'r4', accountId: 'acc4', accountName: '聚水潭四号', status: 'running' }),
-    makeRun({ id: 'r5', accountId: 'acc5', accountName: '聚水潭五号', status: 'queued' }),
   ],
 }
 
 const FINISHED_BATCH: CollectionBatch = {
   ...RUNNING_BATCH,
-  finishedAt: '2026-12-18T10:02:00.000Z',
-  runs: RUNNING_BATCH.runs.map((run) => ({
-    ...run,
-    finishedAt: run.finishedAt ?? '2026-12-18T10:02:00.000Z',
-  })),
-}
-
-const RETRY_RUNNING_BATCH: CollectionBatch = {
-  id: 'b1',
-  period: '2026-11',
-  startedAt: '2026-12-18T10:00:00.000Z',
-  finishedAt: null,
+  finishedAt: '2026-12-18T10:01:00.000Z',
   runs: [
-    ...FINISHED_BATCH.runs,
     makeRun({
-      id: 'r-new',
-      accountId: 'acc3',
-      accountName: '聚水潭三号',
-      status: 'running',
-      startedAt: '2026-12-18T10:03:00.000Z',
+      id: 'r-done',
+      itemId: 'jst-orders',
+      accountId: 'acc1',
+      accountName: '二组',
+      status: 'success',
+      message: '',
+      rowCounts: { 'jst-orders': 156 },
+      startedAt: '2026-12-18T10:00:00.000Z',
+      finishedAt: '2026-12-18T10:01:00.000Z',
     }),
   ],
 }
 
-const RETRY_FINISHED_BATCH: CollectionBatch = {
-  ...RETRY_RUNNING_BATCH,
-  finishedAt: '2026-12-18T10:04:00.000Z',
-  runs: RETRY_RUNNING_BATCH.runs.map((run) =>
-    run.id === 'r-new'
-      ? { ...run, status: 'success' as const, finishedAt: '2026-12-18T10:04:00.000Z' }
-      : run,
-  ),
-}
+const LOGIN_RUN = makeRun({
+  id: 'r-login',
+  batchId: 'b-old',
+  itemId: 'jst-orders',
+  accountId: 'acc1',
+  accountName: '二组',
+  status: 'login_required',
+  message: '聚水潭登录已失效，请在环境中重新登录',
+  finishedAt: '2026-12-18T09:00:00.000Z',
+})
 
-const BATCH_SUMMARIES: CollectionBatchSummary[] = [
-  {
-    id: 'b1',
-    period: '2026-11',
-    startedAt: '2026-12-18T10:00:00.000Z',
-    finishedAt: '2026-12-18T10:02:00.000Z',
-    total: 5,
-    succeeded: 1,
-    failed: 1,
-    loginRequired: 1,
-  },
-]
+const FAILED_RUN = makeRun({
+  id: 'r-failed',
+  batchId: 'b-old',
+  itemId: 'jst-refunds',
+  itemName: '聚水潭-售后明细',
+  accountId: 'acc1',
+  accountName: '二组',
+  status: 'failed',
+  message: '脚本返回失败',
+  finishedAt: '2026-12-18T09:00:00.000Z',
+})
 
 function stubWorkbench() {
   const api = {
-    settings: {
-      getProfileRoot: vi.fn().mockResolvedValue('C:/root'),
-      setProfileRoot: vi.fn().mockResolvedValue(undefined),
-    },
-    categories: {
-      list: vi.fn().mockResolvedValue(CATEGORIES),
-    },
+    categories: { list: vi.fn().mockResolvedValue(CATEGORIES) },
     accounts: {
       list: vi.fn().mockResolvedValue(ACCOUNTS),
       openEnv: vi.fn().mockResolvedValue(undefined),
     },
     collection: {
       items: vi.fn().mockResolvedValue(ITEMS),
-      bindings: vi.fn().mockResolvedValue([EMPTY_BINDING]),
-      saveBinding: vi
-        .fn()
-        .mockImplementation(
-          async (
-            itemId: string,
-            input: {
-              categoryId: string | null
-              accountIds: string[]
-              params: Record<string, unknown>
-              enabled: boolean
-            },
-          ): Promise<CollectionBinding> => ({ itemId, ...input }),
-        ),
-      run: vi.fn().mockResolvedValue({ batchId: 'b1' }),
+      bindings: vi.fn().mockResolvedValue([
+        { itemId: 'jst-orders', categoryId: null, accountIds: [], params: {}, enabled: true },
+        { itemId: 'jst-refunds', categoryId: null, accountIds: [], params: {}, enabled: true },
+      ] as CollectionBinding[]),
+      saveBinding: vi.fn().mockImplementation(
+        async (
+          itemId: string,
+          input: {
+            categoryId: string | null
+            accountIds: string[]
+            params: Record<string, unknown>
+            enabled: boolean
+          },
+        ): Promise<CollectionBinding> => ({ itemId, ...input }),
+      ),
+      runItem: vi.fn().mockResolvedValue({ batchId: 'b1' }),
+      latestRuns: vi.fn().mockResolvedValue({
+        'jst-orders': null,
+        'jst-refunds': null,
+      } as Record<string, CollectionRun | null>),
       getBatch: vi.fn().mockResolvedValue(FINISHED_BATCH),
-      listBatches: vi.fn().mockResolvedValue(BATCH_SUMMARIES),
-      retryRun: vi.fn().mockResolvedValue({ runId: 'r-new' }),
-      cancelBatch: vi.fn().mockResolvedValue(undefined),
+      retryRun: vi.fn().mockResolvedValue({ runId: 'r-retry' }),
     },
   }
   window.workbench = api as unknown as WorkbenchApi
@@ -217,253 +187,103 @@ afterEach(() => {
 })
 
 describe('CollectionPage', () => {
-  it('renders item cards, preselects the hint category and saves bindings with params', async () => {
+  it('renders one row per collection item with summary, last run and actions', async () => {
     const api = stubWorkbench()
-    let stored: CollectionBinding[] = [EMPTY_BINDING]
+    api.collection.latestRuns.mockResolvedValue({
+      'jst-orders': LOGIN_RUN,
+      'jst-refunds': FAILED_RUN,
+    })
+    render(<CollectionPage />)
+
+    const ordersRow = (await screen.findByText('聚水潭-订单明细')).closest('tr')!
+    expect(within(ordersRow).getByText('采集聚水潭订单')).toBeInTheDocument()
+    expect(within(ordersRow).getByText('未配置账号')).toBeInTheDocument()
+    expect(within(ordersRow).getByText('需重新登录')).toBeInTheDocument()
+    expect(within(ordersRow).getByText('聚水潭登录已失效，请在环境中重新登录')).toBeInTheDocument()
+    expect(within(ordersRow).getByText(formatDateTime(LOGIN_RUN.finishedAt!))).toBeInTheDocument()
+    expect(within(ordersRow).getByRole('button', { name: '配置' })).toBeInTheDocument()
+    expect(within(ordersRow).getByRole('button', { name: '采集' })).toBeInTheDocument()
+    expect(within(ordersRow).getByRole('button', { name: '打开环境登录' })).toBeInTheDocument()
+    expect(within(ordersRow).getByRole('button', { name: '重试' })).toBeInTheDocument()
+
+    const refundsRow = screen.getByText('聚水潭-售后明细').closest('tr')!
+    expect(within(refundsRow).getByText('失败')).toBeInTheDocument()
+    expect(within(refundsRow).queryByRole('button', { name: '打开环境登录' })).not.toBeInTheDocument()
+    expect(within(refundsRow).getByRole('button', { name: '重试' })).toBeInTheDocument()
+
+    expect(screen.queryByRole('button', { name: '一键采集' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('账期')).toHaveValue(lastMonth())
+  })
+
+  it('configures an item binding through the modal and shows the saved summary', async () => {
+    const api = stubWorkbench()
+    const stored: CollectionBinding[] = []
+    api.collection.saveBinding.mockImplementation(
+      async (
+        itemId: string,
+        input: {
+          categoryId: string | null
+          accountIds: string[]
+          params: Record<string, unknown>
+          enabled: boolean
+        },
+      ): Promise<CollectionBinding> => {
+        const saved = { itemId, ...input }
+        stored.push(saved)
+        return saved
+      },
+    )
     api.collection.bindings.mockImplementation(async () => stored)
-    api.collection.saveBinding.mockImplementation(
-      async (
-        itemId: string,
-        input: {
-          categoryId: string | null
-          accountIds: string[]
-          params: Record<string, unknown>
-          enabled: boolean
-        },
-      ): Promise<CollectionBinding> => {
-        const saved: CollectionBinding = { itemId, ...input }
-        stored = [saved]
-        return saved
-      },
-    )
     const user = userEvent.setup()
     render(<CollectionPage />)
 
-    expect(await screen.findByText('聚水潭-订单明细')).toBeInTheDocument()
-    const card = screen.getByRole('article', { name: '聚水潭-订单明细' })
-    expect(within(card).getByText('采订单')).toBeInTheDocument()
-    expect(within(card).getByLabelText('分类')).toHaveValue('cat-jst')
-    expect(within(card).getByLabelText('店铺列')).toHaveValue('店铺')
-    expect(within(card).getByRole('checkbox', { name: '扣减' })).toBeChecked()
-    expect(within(card).getByRole('checkbox', { name: '启用' })).toBeChecked()
-    expect(within(card).getByText('未勾选任何账号 = 该分类全部账号')).toBeInTheDocument()
+    const row = (await screen.findByText('聚水潭-订单明细')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: '配置' }))
 
-    await user.click(within(card).getByRole('checkbox', { name: '聚水潭一号' }))
-    await user.click(within(card).getByRole('button', { name: '保存' }))
+    const dialog = screen.getByRole('dialog', { name: '配置 · 聚水潭-订单明细' })
+    expect(within(dialog).getByLabelText('分类')).toHaveValue('cat-jst')
+    await user.click(within(dialog).getByRole('checkbox', { name: '二组' }))
+    await user.click(within(dialog).getByRole('button', { name: '保存' }))
 
     await waitFor(() =>
       expect(api.collection.saveBinding).toHaveBeenCalledWith('jst-orders', {
         categoryId: 'cat-jst',
         accountIds: ['acc1'],
-        params: { storeColumn: '店铺', includeRefunds: true },
+        params: {},
         enabled: true,
       }),
     )
-    expect(await within(card).findByText('已保存')).toBeInTheDocument()
     await waitFor(() =>
-      expect(api.collection.bindings.mock.calls.length).toBeGreaterThanOrEqual(2),
+      expect(screen.queryByRole('dialog', { name: '配置 · 聚水潭-订单明细' })).not.toBeInTheDocument(),
     )
-
-    await user.click(within(card).getByRole('checkbox', { name: '扣减' }))
-    await user.click(within(card).getByRole('button', { name: '保存' }))
-    await waitFor(() =>
-      expect(api.collection.saveBinding).toHaveBeenLastCalledWith('jst-orders', {
-        categoryId: 'cat-jst',
-        accountIds: ['acc1'],
-        params: { storeColumn: '店铺', includeRefunds: false },
-        enabled: true,
-      }),
-    )
+    expect(within(row).getByText('聚水潭 / 二组')).toBeInTheDocument()
   })
 
-  it('keeps unsaved edits on other cards when one card is saved', async () => {
-    const storeAccount: Account = {
-      ...ACCOUNTS[0],
-      id: 'acc-store',
-      categoryId: 'cat-store',
-      name: '店铺一号',
-      profileDirName: 'store-acct-222222',
-    }
-    const secondItem: CollectionItemInfo = {
-      id: 'store-expenses',
-      name: '店铺-费用明细',
-      description: '采费用',
-      categoryHint: '店铺',
-      paramFields: [{ key: 'storeColumn', label: '店铺列', kind: 'text', default: '店铺' }],
-      datasets: [],
-    }
-    const api = stubWorkbench()
-    api.collection.items.mockResolvedValue([ITEMS[0], secondItem])
-    api.accounts.list.mockResolvedValue([...ACCOUNTS, storeAccount])
-    const initialBindings: CollectionBinding[] = [
-      {
-        itemId: 'jst-orders',
-        categoryId: 'cat-jst',
-        accountIds: [],
-        params: { storeColumn: '店铺', includeRefunds: true },
-        enabled: true,
-      },
-      {
-        itemId: 'store-expenses',
-        categoryId: 'cat-store',
-        accountIds: [],
-        params: { storeColumn: '店铺' },
-        enabled: true,
-      },
-    ]
-    let stored: CollectionBinding[] = initialBindings
-    api.collection.bindings.mockImplementation(async () =>
-      stored.map((binding) => ({
-        ...binding,
-        accountIds: [...binding.accountIds],
-        params: { ...binding.params },
-      })),
-    )
-    api.collection.saveBinding.mockImplementation(
-      async (
-        itemId: string,
-        input: {
-          categoryId: string | null
-          accountIds: string[]
-          params: Record<string, unknown>
-          enabled: boolean
-        },
-      ): Promise<CollectionBinding> => {
-        const saved: CollectionBinding = { itemId, ...input }
-        stored = [...stored.filter((binding) => binding.itemId !== itemId), saved]
-        return saved
-      },
-    )
-    const user = userEvent.setup()
-    render(<CollectionPage />)
-
-    const card1 = await screen.findByRole('article', { name: '聚水潭-订单明细' })
-    const card2 = screen.getByRole('article', { name: '店铺-费用明细' })
-    const storeInput = within(card2).getByLabelText('店铺列')
-    await user.clear(storeInput)
-    await user.type(storeInput, '店铺B')
-    await user.click(within(card2).getByRole('checkbox', { name: '店铺一号' }))
-    expect(within(card2).getByLabelText('店铺列')).toHaveValue('店铺B')
-    expect(within(card2).getByRole('checkbox', { name: '店铺一号' })).toBeChecked()
-
-    await user.click(within(card1).getByRole('checkbox', { name: '聚水潭一号' }))
-    await user.click(within(card1).getByRole('button', { name: '保存' }))
-    await waitFor(() =>
-      expect(api.collection.saveBinding).toHaveBeenCalledWith('jst-orders', {
-        categoryId: 'cat-jst',
-        accountIds: ['acc1'],
-        params: { storeColumn: '店铺', includeRefunds: true },
-        enabled: true,
-      }),
-    )
-    expect(await within(card1).findByText('已保存')).toBeInTheDocument()
-    await waitFor(() =>
-      expect(api.collection.bindings.mock.calls.length).toBeGreaterThanOrEqual(2),
-    )
-
-    expect(within(card2).getByLabelText('店铺列')).toHaveValue('店铺B')
-    expect(within(card2).getByRole('checkbox', { name: '店铺一号' })).toBeChecked()
-    expect(within(card2).queryByRole('checkbox', { name: '聚水潭一号' })).not.toBeInTheDocument()
-  })
-
-  it('leaves category unbound when the hint matches no category', async () => {
-    const api = stubWorkbench()
-    api.collection.items.mockResolvedValue([
-      { ...ITEMS[0], id: 'other', name: '未知采集项', categoryHint: '不存在的分类' },
-    ])
-    api.collection.bindings.mockResolvedValue([
-      { ...EMPTY_BINDING, itemId: 'other', enabled: false },
-    ])
-    const user = userEvent.setup()
-    render(<CollectionPage />)
-
-    const card = await screen.findByRole('article', { name: '未知采集项' })
-    expect(within(card).getByLabelText('分类')).toHaveValue('')
-    expect(within(card).getByRole('checkbox', { name: '启用' })).not.toBeChecked()
-
-    await user.click(within(card).getByRole('button', { name: '保存' }))
-    await waitFor(() =>
-      expect(api.collection.saveBinding).toHaveBeenCalledWith('other', {
-        categoryId: null,
-        accountIds: [],
-        params: { storeColumn: '店铺', includeRefunds: true },
-        enabled: false,
-      }),
-    )
-  })
-
-  it('runs collection with the period, renders run rows, opens env and retries failed runs', async () => {
-    vi.useFakeTimers()
-    const api = stubWorkbench()
-    api.collection.getBatch.mockResolvedValue(RUNNING_BATCH)
-    render(<CollectionPage />)
-    await flush()
-
-    const periodInput = screen.getByLabelText('账期')
-    expect(periodInput).toHaveValue(lastMonth())
-    fireEvent.change(periodInput, { target: { value: '2026-11' } })
-    expect(periodInput).toHaveValue('2026-11')
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '一键采集' }))
-    })
-    await flush()
-
-    expect(api.collection.run).toHaveBeenCalledWith({ period: '2026-11' })
-    expect(api.collection.getBatch).toHaveBeenCalledWith('b1')
-
-    const results = screen.getByRole('region', { name: '运行结果' })
-    expect(within(results).getAllByText('聚水潭-订单明细')).toHaveLength(5)
-    expect(within(results).getByText('聚水潭一号')).toBeInTheDocument()
-    expect(within(results).getByText('成功')).toBeInTheDocument()
-    expect(within(results).getByText('需重新登录')).toBeInTheDocument()
-    expect(within(results).getByText('失败')).toBeInTheDocument()
-    expect(within(results).getAllByText('进行中').length).toBeGreaterThanOrEqual(1)
-    expect(within(results).getByText('排队')).toBeInTheDocument()
-    expect(within(results).getByText('登录已失效')).toBeInTheDocument()
-    expect(within(results).getByText('orders: 12')).toBeInTheDocument()
-    expect(within(results).getByText('1 条：第3行：金额为空')).toBeInTheDocument()
-
-    const loginRow = within(results).getByText('聚水潭一号').closest('tr')!
-    await act(async () => {
-      fireEvent.click(within(loginRow).getByRole('button', { name: '打开环境登录' }))
-    })
-    await flush()
-    expect(api.accounts.openEnv).toHaveBeenCalledWith('acc1')
-
-    await act(async () => {
-      fireEvent.click(within(loginRow).getByRole('button', { name: '重试' }))
-    })
-    await flush()
-    expect(api.collection.retryRun).toHaveBeenCalledWith('r1')
-
-    const failedRow = within(results).getByText('聚水潭三号').closest('tr')!
-    expect(within(failedRow).queryByRole('button', { name: '打开环境登录' })).not.toBeInTheDocument()
-    await act(async () => {
-      fireEvent.click(within(failedRow).getByRole('button', { name: '重试' }))
-    })
-    await flush()
-    expect(api.collection.retryRun).toHaveBeenCalledWith('r3')
-  })
-
-  it('polls getBatch every second and stops polling once the batch is finished', async () => {
+  it('runs one item with the chosen period, polls the batch and shows progress then success', async () => {
     vi.useFakeTimers()
     const api = stubWorkbench()
     api.collection.getBatch
       .mockResolvedValueOnce(RUNNING_BATCH)
       .mockResolvedValueOnce(FINISHED_BATCH)
       .mockResolvedValue(FINISHED_BATCH)
+    api.collection.latestRuns
+      .mockResolvedValueOnce({ 'jst-orders': null, 'jst-refunds': null })
+      .mockResolvedValue({ 'jst-orders': FINISHED_BATCH.runs[0], 'jst-refunds': null })
     render(<CollectionPage />)
     await flush()
 
+    pickPeriod('账期', '2026-10')
+    expect(screen.getByLabelText('账期')).toHaveValue('2026-10')
+    const row = screen.getByText('聚水潭-订单明细').closest('tr')!
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '一键采集' }))
+      fireEvent.click(within(row).getByRole('button', { name: '采集' }))
     })
     await flush()
 
-    expect(api.collection.getBatch).toHaveBeenCalledTimes(1)
-    const results = screen.getByRole('region', { name: '运行结果' })
-    expect(within(results).queryByText('批次已完成')).not.toBeInTheDocument()
+    expect(api.collection.runItem).toHaveBeenCalledWith('jst-orders', { period: '2026-10' })
+    expect(api.collection.getBatch).toHaveBeenCalledWith('b1')
+    expect(within(row).getByRole('button', { name: '采集中…' })).toBeDisabled()
+    expect(within(row).getByText('进行中')).toBeInTheDocument()
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000)
@@ -471,85 +291,97 @@ describe('CollectionPage', () => {
     await flush()
 
     expect(api.collection.getBatch).toHaveBeenCalledTimes(2)
-    expect(within(results).getByText('批次已完成')).toBeInTheDocument()
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5000)
-    })
-    await flush()
-    expect(api.collection.getBatch).toHaveBeenCalledTimes(2)
-  })
-
-  it('retries a failed run on a finished batch and resumes polling until it finishes again', async () => {
-    vi.useFakeTimers()
-    const api = stubWorkbench()
-    api.collection.getBatch
-      .mockResolvedValueOnce(FINISHED_BATCH)
-      .mockResolvedValueOnce(RETRY_RUNNING_BATCH)
-      .mockResolvedValue(RETRY_FINISHED_BATCH)
-    render(<CollectionPage />)
-    await flush()
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '一键采集' }))
-    })
-    await flush()
-
-    expect(api.collection.getBatch).toHaveBeenCalledTimes(1)
-    const results = screen.getByRole('region', { name: '运行结果' })
-    expect(within(results).getByText('批次已完成')).toBeInTheDocument()
-
-    const failedRow = within(results).getByText('聚水潭三号').closest('tr')!
-    await act(async () => {
-      fireEvent.click(within(failedRow).getByRole('button', { name: '重试' }))
-    })
-    await flush()
-
-    expect(api.collection.retryRun).toHaveBeenCalledWith('r3')
-    expect(api.collection.getBatch).toHaveBeenCalledTimes(2)
-    expect(within(results).queryByText('批次已完成')).not.toBeInTheDocument()
-    expect(within(results).getByText('批次进行中')).toBeInTheDocument()
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000)
-    })
-    await flush()
-    expect(api.collection.getBatch).toHaveBeenCalledTimes(3)
-    expect(within(results).getByText('批次已完成')).toBeInTheDocument()
+    expect(within(row).getByText('成功')).toBeInTheDocument()
+    expect(within(row).getByText('写入 156 行')).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: '采集' })).toBeEnabled()
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000)
     })
     await flush()
-    expect(api.collection.getBatch).toHaveBeenCalledTimes(3)
+    expect(api.collection.getBatch).toHaveBeenCalledTimes(2)
   })
 
-  it('lists history batches on mount and loads a batch when clicked', async () => {
+  it('opens the account environment and retries a failed run, resuming polling', async () => {
+    vi.useFakeTimers()
     const api = stubWorkbench()
+    const retryRunning: CollectionBatch = {
+      id: 'b-old',
+      period: '2026-11',
+      startedAt: '2026-12-18T10:05:00.000Z',
+      finishedAt: null,
+      runs: [
+        LOGIN_RUN,
+        makeRun({
+          id: 'r-retry',
+          batchId: 'b-old',
+          itemId: 'jst-orders',
+          accountId: 'acc1',
+          accountName: '二组',
+          status: 'running',
+          startedAt: '2026-12-18T10:05:00.000Z',
+        }),
+      ],
+    }
+    const retryFinished: CollectionBatch = {
+      ...retryRunning,
+      finishedAt: '2026-12-18T10:06:00.000Z',
+      runs: retryRunning.runs.map((run) =>
+        run.id === 'r-retry'
+          ? { ...run, status: 'success' as const, rowCounts: { 'jst-orders': 9 }, finishedAt: '2026-12-18T10:06:00.000Z' }
+          : run,
+      ),
+    }
+    api.collection.latestRuns.mockResolvedValue({
+      'jst-orders': LOGIN_RUN,
+      'jst-refunds': FAILED_RUN,
+    })
+    api.collection.getBatch
+      .mockResolvedValueOnce(retryRunning)
+      .mockResolvedValueOnce(retryFinished)
+      .mockResolvedValue(retryFinished)
     render(<CollectionPage />)
+    await flush()
 
-    const history = await screen.findByRole('region', { name: '历史批次' })
-    const batchButton = await within(history).findByRole('button', { name: 'b1' })
-    const row = batchButton.closest('tr')!
-    expect(row).toHaveTextContent('2026-11')
-    expect(row).toHaveTextContent(formatDateTime(BATCH_SUMMARIES[0].startedAt))
-    expect(row).toHaveTextContent(formatDateTime(BATCH_SUMMARIES[0].finishedAt!))
-    expect(row).toHaveTextContent('5')
+    const row = screen.getByText('聚水潭-订单明细').closest('tr')!
+    await act(async () => {
+      fireEvent.click(within(row).getByRole('button', { name: '打开环境登录' }))
+    })
+    await flush()
+    expect(api.accounts.openEnv).toHaveBeenCalledWith('acc1')
 
-    fireEvent.click(batchButton)
-    await waitFor(() => expect(api.collection.getBatch).toHaveBeenCalledWith('b1'))
+    await act(async () => {
+      fireEvent.click(within(row).getByRole('button', { name: '重试' }))
+    })
+    await flush()
+    expect(api.collection.retryRun).toHaveBeenCalledWith('r-login')
+    expect(api.collection.getBatch).toHaveBeenCalledWith('b-old')
+    expect(within(row).getByRole('button', { name: '采集中…' })).toBeDisabled()
 
-    const results = screen.getByRole('region', { name: '运行结果' })
-    expect(await within(results).findByText('需重新登录')).toBeInTheDocument()
-    expect(within(results).getByText('批次已完成')).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+    await flush()
+    expect(api.collection.getBatch).toHaveBeenCalledTimes(2)
+    expect(within(row).getByText('成功')).toBeInTheDocument()
+    expect(within(row).getByText('写入 9 行')).toBeInTheDocument()
   })
 
-  it('shows an error banner when initial loading fails', async () => {
+  it('shows an error banner when running fails and on initial loading failure', async () => {
     const api = stubWorkbench()
-    api.collection.items.mockRejectedValue(new Error('加载采集项失败'))
     render(<CollectionPage />)
+    const row = (await screen.findByText('聚水潭-订单明细')).closest('tr')!
+    api.collection.runItem.mockRejectedValueOnce(new Error('请先配置账号分类'))
+    await act(async () => {
+      fireEvent.click(within(row).getByRole('button', { name: '采集' }))
+    })
+    await flush()
+    expect(screen.getByRole('alert')).toHaveTextContent('请先配置账号分类')
 
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('加载采集项失败')
+    cleanup()
+    const errorApi = stubWorkbench()
+    errorApi.collection.items.mockRejectedValue(new Error('加载采集项失败'))
+    render(<CollectionPage />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('加载采集项失败')
   })
 })

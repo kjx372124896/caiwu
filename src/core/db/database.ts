@@ -32,6 +32,7 @@ export function migrate(db: Db): void {
   for (const migration of pending) {
     transaction(db, () => {
       db.exec(migration.sql)
+      migration.up?.(db)
       db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)').run(
         migration.version,
         new Date().toISOString(),

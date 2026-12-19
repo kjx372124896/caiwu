@@ -42,7 +42,7 @@ describe('createStatisticsBindings', () => {
   })
 
   it('list() returns defaults for every registered item with no stored row', () => {
-    addCategory(db, 'cat-store', '店铺')
+    addCategory(db, 'cat-store', '店铺账号')
     addCategory(db, 'cat-other', '其他')
     const bindings = createStatisticsBindings(db, registry)
 
@@ -52,7 +52,7 @@ describe('createStatisticsBindings', () => {
     ])
   })
 
-  it('list() defaults storeCategoryId to null when no 店铺 category exists', () => {
+  it('list() defaults storeCategoryId to null when no 店铺账号 category exists', () => {
     addCategory(db, 'cat-other', '其他')
     const bindings = createStatisticsBindings(db, registry)
     expect(bindings.list().map((b) => b.storeCategoryId)).toEqual([null, null])
@@ -60,7 +60,7 @@ describe('createStatisticsBindings', () => {
   })
 
   it('save persists the binding and list reflects the saved values', () => {
-    addCategory(db, 'cat-store', '店铺')
+    addCategory(db, 'cat-store', '店铺账号')
     addCategory(db, 'cat-other', '其他')
     const bindings = createStatisticsBindings(db, registry, {
       now: () => new Date('2026-12-18T01:02:03.000Z'),
@@ -105,14 +105,14 @@ describe('createStatisticsBindings', () => {
   })
 
   it('save applies schema defaults to partial params', () => {
-    addCategory(db, 'cat-store', '店铺')
+    addCategory(db, 'cat-store', '店铺账号')
     const bindings = createStatisticsBindings(db, registry)
     const saved = bindings.save('store-sales', { storeCategoryId: 'cat-store', enabled: true, params: {} })
     expect(saved.params).toEqual({ flag: true })
   })
 
   it('save rejects an unknown category without writing', () => {
-    addCategory(db, 'cat-store', '店铺')
+    addCategory(db, 'cat-store', '店铺账号')
     const bindings = createStatisticsBindings(db, registry)
     expect(() =>
       bindings.save('store-sales', { storeCategoryId: 'missing', enabled: true, params: { flag: true } }),
@@ -121,7 +121,7 @@ describe('createStatisticsBindings', () => {
   })
 
   it('save rejects params that fail the schema with a ZodError and writes nothing', () => {
-    addCategory(db, 'cat-store', '店铺')
+    addCategory(db, 'cat-store', '店铺账号')
     const bindings = createStatisticsBindings(db, registry)
     expect(() =>
       bindings.save('store-sales', { storeCategoryId: 'cat-store', enabled: true, params: { flag: 'x' } }),

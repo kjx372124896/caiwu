@@ -1,3 +1,5 @@
+import { monthPeriodRange } from './periodRange'
+
 export const DEFAULT_JST_EXPORT_FIELDS: readonly string[] = [
   '内部订单号',
   '线上订单号',
@@ -45,14 +47,6 @@ export function parseExportFields(raw: string | null | undefined): string[] {
 }
 
 export function paymentPeriodRange(period: string): { start: string; end: string } {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) {
-    throw new Error('无效的账期：' + period)
-  }
-  const [year, month] = period.split('-').map(Number)
-  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate()
-  const endDay = String(lastDay).padStart(2, '0')
-  return {
-    start: `${period}-01 00:00:00`,
-    end: `${period}-${endDay} 23:59:59`,
-  }
+  const range = monthPeriodRange(period)
+  return { start: range.startDateTime, end: range.endDateTime }
 }

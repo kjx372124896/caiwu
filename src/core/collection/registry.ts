@@ -29,7 +29,8 @@ export function createCollectionRegistry(): CollectionRegistry {
         description: item.description,
         categoryHint: item.categoryHint,
         paramFields: item.paramFields,
-        datasets: item.datasets,
+        tableName: item.tableName,
+        tableTitle: item.tableTitle,
       }))
     },
   }

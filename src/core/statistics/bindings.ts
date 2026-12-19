@@ -18,7 +18,7 @@ export interface StatisticsBindings {
   ): StatBinding
 }
 
-const STORE_CATEGORY_NAME = '店铺'
+const STORE_CATEGORY_NAME = '店铺账号'
 
 interface BindingRow {
   stat_item_id: string

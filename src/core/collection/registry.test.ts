@@ -1,19 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import type { DatasetDef } from '../data/datasets'
 import { createCollectionRegistry } from './registry'
 import type { CollectionItem } from './types'
 
 function makeItem(id: string, name = id): CollectionItem {
-  const datasets: DatasetDef[] = [
-    {
-      id: `${id}-rows`,
-      title: `${name} 数据`,
-      itemId: id,
-      table: 'jst_orders',
-      columns: [{ key: 'order_no', label: '订单号', kind: 'text' }],
-    },
-  ]
   return {
     id,
     name,
@@ -21,9 +11,9 @@ function makeItem(id: string, name = id): CollectionItem {
     categoryHint: '订单',
     paramFields: [{ key: 'includeRefunds', label: '包含退款', kind: 'boolean', default: false }],
     paramsSchema: z.object({ includeRefunds: z.boolean().default(false) }),
-    datasets,
+    tableName: `${id}_data`,
+    tableTitle: `${name} 数据`,
     buildScript: () => 'console.log("script")',
-    parse: () => ({ rows: [], errors: [] }),
   }
 }
 
@@ -44,13 +34,19 @@ describe('createCollectionRegistry', () => {
       description: '淘宝订单 描述',
       categoryHint: '订单',
       paramFields: item.paramFields,
-      datasets: item.datasets,
+      tableName: 'jst-orders_data',
+      tableTitle: '淘宝订单 数据',
     })
-    expect(Object.keys(info[0]).sort()).toEqual(
-      ['categoryHint', 'datasets', 'description', 'id', 'name', 'paramFields'],
-    )
+    expect(Object.keys(info[0]).sort()).toEqual([
+      'categoryHint',
+      'description',
+      'id',
+      'name',
+      'paramFields',
+      'tableName',
+      'tableTitle',
+    ])
     expect('buildScript' in info[0]).toBe(false)
-    expect('parse' in info[0]).toBe(false)
   })
 
   it('throws when registering a duplicate id', () => {

@@ -7,6 +7,7 @@ export interface Category {
   name: string
   profilePrefix: string
   sortOrder: number
+  isBuiltin: boolean
 }
 
 export interface CategoryField {
@@ -59,6 +60,68 @@ export interface CategoryService {
 }
 
 const FIELD_KEY_RE = /^[a-z][a-z0-9_]*$/
+
+export interface BuiltInCategory {
+  id: string
+  name: string
+  profilePrefix: string
+}
+
+export const BUILTIN_CATEGORIES: readonly BuiltInCategory[] = [
+  { id: 'builtin-category-jst', name: '聚水潭', profilePrefix: 'jst' },
+  { id: 'builtin-category-store', name: '店铺账号', profilePrefix: 'store' },
+  { id: 'builtin-category-purchase-alipay', name: '采购支付宝', profilePrefix: 'alipay' },
+  { id: 'builtin-category-alibaba', name: '阿里巴巴', profilePrefix: 'alibaba' },
+]
+
+/**
+ * Ensures the built-in categories exist on every startup. Existing categories with the same name
+ * keep their IDs/data; non-built-in categories are preserved after the four built-ins.
+ */
+export function seedBuiltInCategories(db: Db, deps?: { now?: () => Date }): void {
+  const ts = (deps?.now ?? (() => new Date()))().toISOString()
+  transaction(db, () => {
+    const rows = db
+      .prepare('SELECT id, name, profile_prefix, sort_order, is_builtin FROM account_categories ORDER BY sort_order, name')
+      .all() as unknown as CategoryRow[]
+    const byName = new Map(rows.map((row) => [row.name, row]))
+    const ordered: CategoryRow[] = []
+    const markBuiltIn = db.prepare(
+      'UPDATE account_categories SET is_builtin = 1 WHERE id = ? AND is_builtin <> 1',
+    )
+
+    for (const builtIn of BUILTIN_CATEGORIES) {
+      let row = byName.get(builtIn.name)
+      if (!row) {
+        const id = rows.some((existing) => existing.id === builtIn.id) ? randomUUID() : builtIn.id
+        db.prepare(
+          `INSERT INTO account_categories (id, name, profile_prefix, sort_order, is_builtin, created_at, updated_at)
+           VALUES (?, ?, ?, 0, 1, ?, ?)`,
+        ).run(id, builtIn.name, builtIn.profilePrefix, ts, ts)
+        row = {
+          id, name: builtIn.name, profile_prefix: builtIn.profilePrefix, sort_order: 0, is_builtin: 1,
+        }
+        byName.set(row.name, row)
+        rows.push(row)
+      } else {
+        markBuiltIn.run(row.id)
+      }
+      ordered.push(row)
+    }
+    for (const row of rows) {
+      if (!ordered.includes(row)) ordered.push(row)
+    }
+
+    const updateOrder = db.prepare(
+      'UPDATE account_categories SET sort_order = ? WHERE id = ? AND sort_order <> ?',
+    )
+    ordered.forEach((row, index) => {
+      const sortOrder = index + 1
+      updateOrder.run(sortOrder, row.id, sortOrder)
+    })
+  })
+}
+
 const CARDINALITIES: ReadonlySet<string> = new Set<Cardinality>(['one', 'many'])
 const DEFAULT_PROFILE_PREFIX = 'acct'
 
@@ -67,6 +130,7 @@ interface CategoryRow {
   name: string
   profile_prefix: string
   sort_order: number
+  is_builtin: number
 }
 
 interface FieldRow {
@@ -86,7 +150,7 @@ interface RelationRow {
   to_cardinality: string
 }
 
-const CATEGORY_COLUMNS = 'id, name, profile_prefix, sort_order'
+const CATEGORY_COLUMNS = 'id, name, profile_prefix, sort_order, is_builtin'
 const FIELD_COLUMNS = 'id, category_id, key, label, sort_order'
 const RELATION_COLUMNS = 'id, name, from_category_id, to_category_id, from_cardinality, to_cardinality'
 
@@ -96,6 +160,7 @@ function mapCategory(row: CategoryRow): Category {
     name: row.name,
     profilePrefix: row.profile_prefix,
     sortOrder: Number(row.sort_order),
+    isBuiltin: Number(row.is_builtin) === 1,
   }
 }
 
@@ -194,7 +259,7 @@ export function createCategoryService(
       ).run(id, name, profilePrefix, order, ts, ts)
       return order
     })
-    return { id, name, profilePrefix, sortOrder }
+    return { id, name, profilePrefix, sortOrder, isBuiltin: false }
   }
 
   const rename = (id: string, rawName: string): void => {
@@ -222,7 +287,11 @@ export function createCategoryService(
 
   const remove = (id: string): void => {
     transaction(db, () => {
-      requireCategory(id)
+      const category = db
+        .prepare('SELECT is_builtin FROM account_categories WHERE id = ?')
+        .get(id) as unknown as { is_builtin: number } | undefined
+      if (!category) throw new Error(`分类不存在：${id}`)
+      if (Number(category.is_builtin) === 1) throw new Error('内置分类不能删除')
       const accounts = db
         .prepare('SELECT COUNT(*) AS n FROM accounts WHERE category_id = ?')
         .get(id) as unknown as { n: number }
