@@ -21,6 +21,7 @@ interface WpsSpreadsheetDraft {
   id?: string
   storeAccountId: string
   url: string
+  remark: string
 }
 
 export default function AccountsPage(): JSX.Element {
@@ -165,7 +166,7 @@ export default function AccountsPage(): JSX.Element {
     try {
       const rows = await window.workbench.wpsSpreadsheets.list({ accountId: account.id })
       if (!mountedRef.current) return
-      setWpsRows(rows.map((row) => ({ id: row.id, storeAccountId: row.storeAccountId, url: row.url })))
+      setWpsRows(rows.map((row) => ({ id: row.id, storeAccountId: row.storeAccountId, url: row.url, remark: row.remark ?? '' })))
     } catch (err) {
       if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -182,6 +183,7 @@ export default function AccountsPage(): JSX.Element {
           ...(row.id ? { id: row.id } : {}),
           storeAccountId: row.storeAccountId,
           url: row.url,
+          remark: row.remark,
         })),
       )
       if (!mountedRef.current) return
@@ -376,69 +378,101 @@ export default function AccountsPage(): JSX.Element {
       )}
 
       {modal?.kind === 'wps-spreadsheets' && (
-        <Modal title="WPS 在线表格" onClose={closeModal} closeDisabled={busy || wpsLoading}>
+        <Modal
+          title="WPS 在线表格"
+          className="wps-spreadsheet-modal-dialog"
+          onClose={closeModal}
+          closeDisabled={busy || wpsLoading}
+        >
           {error && <div className="error-banner" role="alert">{error}</div>}
           <form
-            className="modal-form"
+            className="modal-form wps-spreadsheet-form"
             aria-label="WPS 在线表格"
             onSubmit={(e) => void handleSaveWps(e, modal.account)}
           >
-            <p className="form-hint">所有在线表格共用内置 WPS 环境的登录状态，每份表格对应一个店铺账号。</p>
-            {storeAccounts.length === 0 && (
-              <p className="form-hint">请先在店铺账号分类中创建店铺账号</p>
-            )}
-            {wpsLoading ? (
-              <p className="empty-hint">加载中…</p>
-            ) : (
-              wpsRows.map((row, index) => (
-                <div className="form-row wps-spreadsheet-row" key={row.id ?? `new-${index}`}>
-                  <input
-                    aria-label={`在线表格链接 ${index + 1}`}
-                    type="text"
-                    inputMode="url"
-                    placeholder="https://www.kdocs.cn/l/…"
-                    disabled={busy}
-                    value={row.url}
-                    onChange={(event) =>
-                      setWpsRows((current) =>
-                        current.map((item, i) => (i === index ? { ...item, url: event.target.value } : item)),
-                      )
-                    }
-                  />
-                  <select
-                    aria-label={`对应店铺 ${index + 1}`}
-                    disabled={busy}
-                    value={row.storeAccountId}
-                    onChange={(event) =>
-                      setWpsRows((current) =>
-                        current.map((item, i) =>
-                          i === index ? { ...item, storeAccountId: event.target.value } : item,
-                        ),
-                      )
-                    }
-                  >
-                    <option value="">选择店铺</option>
-                    {storeAccounts.map((store) => (
-                      <option key={store.id} value={store.id}>{store.name}</option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    aria-label={`删除在线表格 ${index + 1}`}
-                    disabled={busy}
-                    onClick={() => setWpsRows((current) => current.filter((_, i) => i !== index))}
-                  >删除</button>
-                </div>
-              ))
-            )}
-            <div className="modal-actions">
+            <div className="wps-spreadsheet-body">
+              <p className="form-hint">所有在线表格共用内置 WPS 环境的登录状态，每份表格对应一个店铺账号。</p>
+              {storeAccounts.length === 0 && (
+                <p className="form-hint">请先在店铺账号分类中创建店铺账号</p>
+              )}
+              {wpsLoading ? (
+                <p className="empty-hint">加载中…</p>
+              ) : (
+                <>
+                  {wpsRows.length > 0 && (
+                    <div className="wps-spreadsheet-row-header" aria-hidden="true">
+                      <span>在线表格链接</span>
+                      <span>对应店铺</span>
+                      <span>备注</span>
+                      <span>操作</span>
+                    </div>
+                  )}
+                  {wpsRows.map((row, index) => (
+                    <div className="wps-spreadsheet-row" key={row.id ?? `new-${index}`}>
+                      <input
+                        aria-label={`在线表格链接 ${index + 1}`}
+                        type="text"
+                        inputMode="url"
+                        placeholder="https://www.kdocs.cn/l/…"
+                        disabled={busy}
+                        value={row.url}
+                        onChange={(event) =>
+                          setWpsRows((current) =>
+                            current.map((item, i) => (i === index ? { ...item, url: event.target.value } : item)),
+                          )
+                        }
+                      />
+                      <select
+                        aria-label={`对应店铺 ${index + 1}`}
+                        disabled={busy}
+                        value={row.storeAccountId}
+                        onChange={(event) =>
+                          setWpsRows((current) =>
+                            current.map((item, i) =>
+                              i === index ? { ...item, storeAccountId: event.target.value } : item,
+                            ),
+                          )
+                        }
+                      >
+                        <option value="">选择店铺</option>
+                        {storeAccounts.map((store) => (
+                          <option key={store.id} value={store.id}>{store.name}</option>
+                        ))}
+                      </select>
+                      <input
+                        aria-label={`备注 ${index + 1}`}
+                        type="text"
+                        placeholder="可选备注"
+                        disabled={busy}
+                        value={row.remark}
+                        onChange={(event) =>
+                          setWpsRows((current) =>
+                            current.map((item, i) => (i === index ? { ...item, remark: event.target.value } : item)),
+                          )
+                        }
+                      />
+                      <button
+                        type="button"
+                        aria-label={`删除在线表格 ${index + 1}`}
+                        disabled={busy}
+                        onClick={() => setWpsRows((current) => current.filter((_, i) => i !== index))}
+                      >删除</button>
+                    </div>
+                  ))}
+                  {wpsRows.length === 0 && <p className="empty-hint">暂未绑定在线表格</p>}
+                </>
+              )}
+            </div>
+            <div className="wps-spreadsheet-footer">
               <button
                 type="button"
                 disabled={busy || wpsLoading || storeAccounts.length === 0}
-                onClick={() => setWpsRows((current) => [...current, { storeAccountId: '', url: '' }])}
+                onClick={() => setWpsRows((current) => [...current, { storeAccountId: '', url: '', remark: '' }])}
               >＋ 新增在线表格</button>
-              <button type="button" disabled={busy} onClick={closeModal}>取消</button>
-              <button type="submit" disabled={busy || wpsLoading}>保存</button>
+              <div className="wps-spreadsheet-footer-actions">
+                <button type="button" disabled={busy} onClick={closeModal}>取消</button>
+                <button type="submit" disabled={busy || wpsLoading}>保存</button>
+              </div>
             </div>
           </form>
         </Modal>

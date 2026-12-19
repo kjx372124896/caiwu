@@ -285,4 +285,10 @@ CREATE UNIQUE INDEX idx_wps_spreadsheets_account_url ON wps_spreadsheets(account
 ALTER TABLE collection_runs ADD COLUMN executor_account_id TEXT;
 `,
   },
+  {
+    version: 9,
+    sql: `
+ALTER TABLE wps_spreadsheets ADD COLUMN remark TEXT NOT NULL DEFAULT '';
+`,
+  },
 ]

@@ -2399,3 +2399,122 @@ body {
   flex-shrink: 0;
   gap: 6px;
 }
+
+/* WPS online spreadsheet modal */
+.modal-dialog.wps-spreadsheet-modal-dialog {
+  width: min(920px, 100%);
+  height: min(640px, calc(100vh - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: hidden;
+}
+
+.wps-spreadsheet-form {
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+}
+
+.wps-spreadsheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
+}
+
+.wps-spreadsheet-row-header,
+.wps-spreadsheet-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px 200px auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.wps-spreadsheet-row-header {
+  padding: 0 2px;
+  color: #57606a;
+  font-size: 12px;
+}
+
+.wps-spreadsheet-row input,
+.wps-spreadsheet-row select {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1f2328;
+  font-size: 14px;
+}
+
+.wps-spreadsheet-row button {
+  padding: 7px 12px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #57606a;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.wps-spreadsheet-row button:hover:not(:disabled) {
+  border-color: #c5221f;
+  color: #c5221f;
+}
+
+.wps-spreadsheet-footer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e2e5e9;
+  background: #ffffff;
+}
+
+.wps-spreadsheet-footer button {
+  padding: 7px 16px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1f2328;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.wps-spreadsheet-footer-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.wps-spreadsheet-footer button[type='submit'] {
+  border-color: #1a56db;
+  background: #1a56db;
+  color: #ffffff;
+}
+
+.wps-spreadsheet-footer button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (max-width: 620px) {
+  .wps-spreadsheet-row-header {
+    display: none;
+  }
+
+  .wps-spreadsheet-row {
+    grid-template-columns: 1fr;
+    padding: 10px;
+    border: 1px solid #e2e5e9;
+    border-radius: 8px;
+  }
+
+  .wps-spreadsheet-footer {
+    flex-wrap: wrap;
+  }
+}

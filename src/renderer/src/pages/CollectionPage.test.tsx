@@ -408,7 +408,7 @@ describe('CollectionPage', () => {
     api.wpsSpreadsheets.list.mockResolvedValue([
       {
         id: 'ws-1', accountId: 'builtin-wps-account', storeAccountId: 'store-1',
-        url: 'https://www.kdocs.cn/l/a', sortOrder: 1,
+        url: 'https://www.kdocs.cn/l/a', remark: '', sortOrder: 1,
         createdAt: '2026-12-19T00:00:00.000Z', updatedAt: '2026-12-19T00:00:00.000Z',
       },
     ])
@@ -487,7 +487,7 @@ describe('CollectionPage', () => {
     api.wpsSpreadsheets.list.mockResolvedValue([
       {
         id: 'ws-1', accountId: 'builtin-wps-account', storeAccountId: 'store-1',
-        url: 'https://www.kdocs.cn/l/a', sortOrder: 1,
+        url: 'https://www.kdocs.cn/l/a', remark: '', sortOrder: 1,
         createdAt: '2026-12-19T00:00:00.000Z', updatedAt: '2026-12-19T00:00:00.000Z',
       },
     ])

@@ -373,7 +373,7 @@ describe('AccountsPage', () => {
     api.wpsSpreadsheets.list.mockResolvedValue([
       {
         id: 'ws-1', accountId: 'builtin-wps-account', storeAccountId: 'acc2',
-        url: 'https://www.kdocs.cn/l/a', sortOrder: 1,
+        url: 'https://www.kdocs.cn/l/a', remark: '旧备注', sortOrder: 1,
         createdAt: '2026-12-19T00:00:00.000Z', updatedAt: '2026-12-19T00:00:00.000Z',
       },
     ])
@@ -395,15 +395,23 @@ describe('AccountsPage', () => {
     await waitFor(() => expect(api.wpsSpreadsheets.list).toHaveBeenCalledWith({ accountId: 'builtin-wps-account' }))
     expect(within(dialog).getByLabelText('在线表格链接 1')).toHaveValue('https://www.kdocs.cn/l/a')
     expect(within(dialog).getByLabelText('对应店铺 1')).toHaveValue('acc2')
+    expect(within(dialog).getByLabelText('备注 1')).toHaveValue('旧备注')
 
-    await user.click(within(dialog).getByRole('button', { name: /新增在线表格/ }))
+    const addButton = within(dialog).getByRole('button', { name: /新增在线表格/ })
+    const footer = addButton.closest('.wps-spreadsheet-footer')
+    expect(footer).not.toBeNull()
+    expect(within(footer as HTMLElement).getByRole('button', { name: '取消' })).toBeInTheDocument()
+    expect(within(footer as HTMLElement).getByRole('button', { name: '保存' })).toBeInTheDocument()
+
+    await user.click(addButton)
     await user.type(within(dialog).getByLabelText('在线表格链接 2'), 'https://www.kdocs.cn/l/b')
     await user.selectOptions(within(dialog).getByLabelText('对应店铺 2'), 'acc3')
+    await user.type(within(dialog).getByLabelText('备注 2'), ' 二号店 ')
     await user.click(within(dialog).getByRole('button', { name: '保存' }))
     await waitFor(() =>
       expect(api.wpsSpreadsheets.replaceForAccount).toHaveBeenCalledWith('builtin-wps-account', [
-        { id: 'ws-1', storeAccountId: 'acc2', url: 'https://www.kdocs.cn/l/a' },
-        { storeAccountId: 'acc3', url: 'https://www.kdocs.cn/l/b' },
+        { id: 'ws-1', storeAccountId: 'acc2', url: 'https://www.kdocs.cn/l/a', remark: '旧备注' },
+        { storeAccountId: 'acc3', url: 'https://www.kdocs.cn/l/b', remark: ' 二号店 ' },
       ]),
     )
   })

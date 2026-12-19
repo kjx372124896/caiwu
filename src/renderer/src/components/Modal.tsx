@@ -4,9 +4,10 @@ export default function Modal(props: {
   title: string
   onClose: () => void
   closeDisabled?: boolean
+  className?: string
   children: ReactNode
 }): JSX.Element {
-  const { title, onClose, closeDisabled = false, children } = props
+  const { title, onClose, closeDisabled = false, className, children } = props
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -23,7 +24,12 @@ export default function Modal(props: {
         if (event.target === event.currentTarget && !closeDisabled) onClose()
       }}
     >
-      <div className="modal-dialog" role="dialog" aria-modal="true" aria-label={title}>
+      <div
+        className={['modal-dialog', className].filter(Boolean).join(' ')}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
         <div className="modal-header">
           <h3>{title}</h3>
           <button

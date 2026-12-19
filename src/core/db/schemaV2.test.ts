@@ -37,7 +37,7 @@ describe('migration v8', () => {
     const db = openDatabase(':memory:')
     migrate(db)
     const cols = (db.prepare('PRAGMA table_info(wps_spreadsheets)').all() as { name: string }[]).map((r) => r.name)
-    expect(cols).toEqual(['id', 'account_id', 'store_account_id', 'url', 'sort_order', 'created_at', 'updated_at'])
+    expect(cols).toEqual(['id', 'account_id', 'store_account_id', 'url', 'sort_order', 'created_at', 'updated_at', 'remark'])
     const runCols = (db.prepare('PRAGMA table_info(collection_runs)').all() as { name: string }[]).map((r) => r.name)
     expect(runCols).toContain('executor_account_id')
     db.close()

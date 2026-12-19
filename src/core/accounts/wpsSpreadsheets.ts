@@ -7,6 +7,7 @@ export interface WpsSpreadsheet {
   accountId: string
   storeAccountId: string
   url: string
+  remark: string
   sortOrder: number
   createdAt: string
   updatedAt: string
@@ -16,6 +17,7 @@ export interface WpsSpreadsheetEntry {
   id?: string
   storeAccountId: string
   url: string
+  remark?: string
 }
 
 export interface WpsSpreadsheetService {
@@ -28,12 +30,13 @@ interface Row {
   account_id: string
   store_account_id: string
   url: string
+  remark: string
   sort_order: number
   created_at: string
   updated_at: string
 }
 
-const COLUMNS = 'id, account_id, store_account_id, url, sort_order, created_at, updated_at'
+const COLUMNS = 'id, account_id, store_account_id, url, remark, sort_order, created_at, updated_at'
 
 function mapRow(row: Row): WpsSpreadsheet {
   return {
@@ -41,6 +44,7 @@ function mapRow(row: Row): WpsSpreadsheet {
     accountId: row.account_id,
     storeAccountId: row.store_account_id,
     url: row.url,
+    remark: row.remark ?? '',
     sortOrder: Number(row.sort_order),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -109,13 +113,14 @@ export function createWpsSpreadsheetService(
         const url = validateWpsSpreadsheetUrl(entry.url)
         if (urls.has(url)) throw new Error('在线表格已绑定')
         urls.add(url)
+        const remark = typeof entry.remark === 'string' ? entry.remark.trim() : ''
         const id = entry.id?.trim()
         if (id) {
           if (!existingById.has(id)) throw new Error(`在线表格不存在：${id}`)
           if (seenIds.has(id)) throw new Error(`在线表格重复：${id}`)
           seenIds.add(id)
         }
-        return { entryId: id || undefined, storeAccountId, url }
+        return { entryId: id || undefined, storeAccountId, url, remark }
       })
 
       const keptIds = new Set(cleaned.map((entry) => entry.entryId).filter((id): id is string => Boolean(id)))
@@ -126,17 +131,17 @@ export function createWpsSpreadsheetService(
       }
       const insert = db.prepare(
         `INSERT INTO wps_spreadsheets
-           (id, account_id, store_account_id, url, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           (id, account_id, store_account_id, url, remark, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       const update = db.prepare(
-        `UPDATE wps_spreadsheets SET store_account_id = ?, url = ?, sort_order = ?, updated_at = ? WHERE id = ?`,
+        `UPDATE wps_spreadsheets SET store_account_id = ?, url = ?, remark = ?, sort_order = ?, updated_at = ? WHERE id = ?`,
       )
       cleaned.forEach((entry, index) => {
         if (entry.entryId) {
-          update.run(entry.storeAccountId, entry.url, index + 1, ts, entry.entryId)
+          update.run(entry.storeAccountId, entry.url, entry.remark, index + 1, ts, entry.entryId)
         } else {
-          insert.run(newId(), accountId, entry.storeAccountId, entry.url, index + 1, ts, ts)
+          insert.run(newId(), accountId, entry.storeAccountId, entry.url, entry.remark, index + 1, ts, ts)
         }
       })
       return list({ accountId })

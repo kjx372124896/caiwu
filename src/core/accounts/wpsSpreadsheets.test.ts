@@ -90,4 +90,25 @@ describe('wps spreadsheet service', () => {
       svc.replaceForAccount(WPS_ACCOUNT_ID, [{ id: 'unknown', storeAccountId: 'store-2', url: 'https://www.kdocs.cn/l/d' }]),
     ).toThrow(/在线表格不存在/)
   })
+  it('trims and persists remarks for created and updated rows', () => {
+    const { db, svc } = setup()
+    const created = svc.replaceForAccount(WPS_ACCOUNT_ID, [
+      { storeAccountId: 'store-1', url: 'https://www.kdocs.cn/l/a', remark: '  主账号表格  ' },
+    ])
+    expect(created[0].remark).toBe('主账号表格')
+    expect(db.prepare('SELECT remark FROM wps_spreadsheets WHERE id = ?').get('ws-1')).toEqual({
+      remark: '主账号表格',
+    })
+
+    const updated = svc.replaceForAccount(WPS_ACCOUNT_ID, [
+      { id: 'ws-1', storeAccountId: 'store-1', url: 'https://www.kdocs.cn/l/a', remark: '  新备注 ' },
+    ])
+    expect(updated[0].remark).toBe('新备注')
+
+    const cleared = svc.replaceForAccount(WPS_ACCOUNT_ID, [
+      { id: 'ws-1', storeAccountId: 'store-1', url: 'https://www.kdocs.cn/l/a' },
+    ])
+    expect(cleared[0].remark).toBe('')
+  })
+
 })
