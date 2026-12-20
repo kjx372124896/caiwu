@@ -527,6 +527,13 @@ describe('workbench app', () => {
       ego: { listProfiles: async () => [] },
       runInspectScript: async (script) => {
         scripts.push(script)
+        if (script.includes('"previewRows":10')) {
+          return {
+            status: 'ok',
+            downloads: [],
+            data: { firstRow: 1, rows: [['日期', '子订单号'], ['2026-11-02', 'SO-1']] },
+          }
+        }
         if (script.includes('"sheetName":"采购登记"')) {
           return { status: 'ok', downloads: [], data: { columns: ['日期', '子订单号'] } }
         }
@@ -576,6 +583,12 @@ describe('workbench app', () => {
     await expect(
       app.collection.inspectWpsSpreadsheet({ spreadsheetId: rows[0].id, sheetName: '采购登记', headerRow: 2 }),
     ).resolves.toEqual({ columns: ['日期', '子订单号'] })
+    await expect(
+      app.collection.inspectWpsSpreadsheet({ spreadsheetId: rows[0].id, sheetName: '采购登记', previewRows: 10 }),
+    ).resolves.toEqual({
+      previewRows: [['日期', '子订单号'], ['2026-11-02', 'SO-1']],
+      firstRow: 1,
+    })
     expect(scripts[0]).toContain('https://www.kdocs.cn/l/abc')
     expect(scripts[0]).toContain('"profileDirName":"WPS"')
     expect(scripts[1]).toContain('"sheetName":"采购登记"')

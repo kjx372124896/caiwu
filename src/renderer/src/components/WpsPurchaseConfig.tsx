@@ -17,12 +17,24 @@ export interface WpsPurchaseConfigProps {
   disabled?: boolean
 }
 
+const PREVIEW_ROW_COUNT = 10
+
 interface TableMeta {
   loadingSheets: boolean
-  loadingColumns: boolean
+  loadingPreview: boolean
   sheets: string[]
-  columns: string[]
+  preview: { firstRow: number; rows: string[][] } | null
   error: string
+}
+
+function emptyMeta(): TableMeta {
+  return {
+    loadingSheets: false,
+    loadingPreview: false,
+    sheets: [],
+    preview: null,
+    error: '',
+  }
 }
 
 function emptyColumns(): Record<WpsPurchaseFieldKey, string> {
@@ -31,6 +43,30 @@ function emptyColumns(): Record<WpsPurchaseFieldKey, string> {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
+}
+
+function columnsFromRow(row: string[] | undefined): string[] {
+  const seen = new Set<string>()
+  const columns: string[] = []
+  for (const cell of row ?? []) {
+    const text = String(cell ?? '').trim()
+    if (text && !seen.has(text)) {
+      seen.add(text)
+      columns.push(text)
+    }
+  }
+  return columns
+}
+
+function headerRowLabel(rowNumber: number, row: string[] | undefined): string {
+  if (!row) return `第 ${rowNumber} 行`
+  const text = row
+    .map((cell) => String(cell ?? '').trim())
+    .filter(Boolean)
+    .join(' | ')
+  if (!text) return `第 ${rowNumber} 行（空行）`
+  const truncated = text.length > 60 ? `${text.slice(0, 60)}…` : text
+  return `第 ${rowNumber} 行：${truncated}`
 }
 
 export default function WpsPurchaseConfig({
@@ -42,13 +78,12 @@ export default function WpsPurchaseConfig({
 }: WpsPurchaseConfigProps): JSX.Element {
   const [meta, setMeta] = useState<Record<string, TableMeta>>({})
 
-  const getMeta = (id: string): TableMeta =>
-    meta[id] ?? { loadingSheets: false, loadingColumns: false, sheets: [], columns: [], error: '' }
+  const getMeta = (id: string): TableMeta => meta[id] ?? emptyMeta()
 
   const patchMeta = (id: string, patch: Partial<TableMeta>): void => {
     setMeta((current) => ({
       ...current,
-      [id]: { ...(current[id] ?? { loadingSheets: false, loadingColumns: false, sheets: [], columns: [], error: '' }), ...patch },
+      [id]: { ...(current[id] ?? emptyMeta()), ...patch },
     }))
   }
 
@@ -85,24 +120,28 @@ export default function WpsPurchaseConfig({
     }
   }
 
-  const readColumns = async (table: WpsPurchaseDraftTable): Promise<void> => {
+  const readPreview = async (table: WpsPurchaseDraftTable): Promise<void> => {
     if (!table.sheetName.trim()) {
       patchMeta(table.spreadsheetId, { error: '请先选择子表' })
       return
     }
-    patchMeta(table.spreadsheetId, { loadingColumns: true, error: '' })
+    patchMeta(table.spreadsheetId, { loadingPreview: true, error: '' })
     try {
       const result = await window.workbench.collection.inspectWpsSpreadsheet({
         spreadsheetId: table.spreadsheetId,
         sheetName: table.sheetName,
-        headerRow: table.headerRow,
+        previewRows: PREVIEW_ROW_COUNT,
       })
-      patchMeta(table.spreadsheetId, {
-        loadingColumns: false,
-        columns: 'columns' in result ? result.columns : [],
-      })
+      if ('previewRows' in result) {
+        patchMeta(table.spreadsheetId, {
+          loadingPreview: false,
+          preview: { firstRow: result.firstRow, rows: result.previewRows },
+        })
+      } else {
+        patchMeta(table.spreadsheetId, { loadingPreview: false, preview: null })
+      }
     } catch (err) {
-      patchMeta(table.spreadsheetId, { loadingColumns: false, error: errorMessage(err) })
+      patchMeta(table.spreadsheetId, { loadingPreview: false, error: errorMessage(err) })
     }
   }
 
@@ -122,37 +161,70 @@ export default function WpsPurchaseConfig({
       {spreadsheets.length === 0 && (
         <p className="empty-hint">暂无已绑定的 WPS 在线表格，请先在账号管理中添加</p>
       )}
+      {spreadsheets.length > 0 && (
+        <div className="wps-purchase-row wps-purchase-row-header">
+          <span>在线表格</span>
+          <span>子表</span>
+          <span>表头行号</span>
+          {WPS_PURCHASE_FIELDS.map((field) => (
+            <span key={field.key}>{field.label}</span>
+          ))}
+        </div>
+      )}
       {spreadsheets.map((spreadsheet) => {
         const checked = selectedIds.has(spreadsheet.id)
         const table = value.find((candidate) => candidate.spreadsheetId === spreadsheet.id)
         const storeName = storeNameById[spreadsheet.storeAccountId] ?? spreadsheet.storeAccountId
         const info = getMeta(spreadsheet.id)
+        const previewRowNumbers =
+          info.preview && info.preview.rows.length > 0
+            ? info.preview.rows.map((_, index) => info.preview!.firstRow + index)
+            : []
+        const headerRowNumbers =
+          table && previewRowNumbers.length > 0
+            ? Array.from(new Set([...previewRowNumbers, table.headerRow])).sort((a, b) => a - b)
+            : table
+              ? [table.headerRow]
+              : []
+        const selectedPreviewRow =
+          table && info.preview
+            ? info.preview.rows[table.headerRow - info.preview.firstRow]
+            : undefined
+        const columns = columnsFromRow(selectedPreviewRow)
         return (
-          <div className="wps-table-config" key={spreadsheet.id}>
-            <label className="checkbox-label">
+          <div className="wps-purchase-row" key={spreadsheet.id}>
+            <label className="checkbox-label wps-purchase-table-label">
               <input
                 type="checkbox"
                 disabled={disabled}
                 checked={checked}
                 onChange={(event) => toggle(spreadsheet, event.target.checked)}
               />
-              {storeName} · {spreadsheet.url}
+              <span className="wps-purchase-table-name" title={spreadsheet.url}>
+                {storeName} · {spreadsheet.url}
+              </span>
             </label>
             {checked && table && (
-              <div className="wps-table-mapping">
-                {info.error && <div className="error-banner" role="alert">{info.error}</div>}
-                <div className="form-row">
-                  <label htmlFor={`wps-sheet-${spreadsheet.id}`}>子表</label>
+              <>
+                <div className="wps-purchase-control">
+                  <button
+                    type="button"
+                    className="wps-refresh-button"
+                    aria-label="刷新子表"
+                    title="刷新子表列表"
+                    disabled={disabled || info.loadingSheets}
+                    onClick={() => void readSheets(spreadsheet.id)}
+                  >↻</button>
                   <select
-                    id={`wps-sheet-${spreadsheet.id}`}
+                    aria-label="子表"
                     disabled={disabled || info.loadingSheets}
                     value={table.sheetName}
                     onChange={(event) => {
                       const sheetName = event.target.value
                       update(spreadsheet.id, { sheetName })
-                      patchMeta(spreadsheet.id, { columns: [], error: '' })
+                      patchMeta(spreadsheet.id, { preview: null, error: '' })
                       if (sheetName.trim()) {
-                        void readColumns({ ...table, sheetName })
+                        void readPreview({ ...table, sheetName })
                       }
                     }}
                   >
@@ -161,53 +233,59 @@ export default function WpsPurchaseConfig({
                       <option key={name} value={name}>{name}</option>
                     ))}
                   </select>
-                  <button
-                    type="button"
-                    disabled={disabled || info.loadingSheets}
-                    onClick={() => void readSheets(spreadsheet.id)}
-                  >读取子表</button>
                 </div>
-                <div className="form-row">
-                  <label htmlFor={`wps-header-${spreadsheet.id}`}>表头行号</label>
-                  <input
-                    id={`wps-header-${spreadsheet.id}`}
-                    type="number"
-                    min={1}
-                    disabled={disabled}
-                    value={table.headerRow}
-                    onChange={(event) =>
-                      update(spreadsheet.id, {
-                        headerRow: Math.max(1, Math.trunc(Number(event.target.value) || 1)),
-                      })
-                    }
-                  />
+                <div className="wps-purchase-control">
                   <button
                     type="button"
-                    disabled={disabled || info.loadingColumns || !table.sheetName}
-                    onClick={() => void readColumns(table)}
-                  >读取表头</button>
+                    className="wps-refresh-button"
+                    aria-label="刷新表头"
+                    title="读取前10行"
+                    disabled={disabled || info.loadingPreview || !table.sheetName}
+                    onClick={() => void readPreview(table)}
+                  >↻</button>
+                  <select
+                    aria-label="表头行号"
+                    disabled={disabled || info.loadingPreview || !table.sheetName}
+                    value={table.headerRow}
+                    onChange={(event) => {
+                      const headerRow = Math.max(1, Math.trunc(Number(event.target.value) || 1))
+                      update(spreadsheet.id, { headerRow })
+                    }}
+                  >
+                    {headerRowNumbers.map((rowNumber) => (
+                      <option key={rowNumber} value={rowNumber}>
+                        {headerRowLabel(
+                          rowNumber,
+                          info.preview
+                            ? info.preview.rows[rowNumber - info.preview.firstRow]
+                            : undefined,
+                        )}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 {WPS_PURCHASE_FIELDS.map((field) => (
-                  <div className="form-row" key={field.key}>
-                    <label htmlFor={`wps-col-${spreadsheet.id}-${field.key}`}>{field.label}</label>
-                    <select
-                      id={`wps-col-${spreadsheet.id}-${field.key}`}
-                      disabled={disabled}
-                      value={table.columns[field.key] ?? ''}
-                      onChange={(event) =>
-                        update(spreadsheet.id, {
-                          columns: { ...table.columns, [field.key]: event.target.value },
-                        })
-                      }
-                    >
-                      <option value="">请选择表头</option>
-                      {withSaved(table.columns[field.key] ?? '', info.columns).map((name) => (
-                        <option key={name} value={name}>{name}</option>
-                      ))}
-                    </select>
-                  </div>
+                  <select
+                    key={field.key}
+                    aria-label={field.label}
+                    disabled={disabled}
+                    value={table.columns[field.key] ?? ''}
+                    onChange={(event) =>
+                      update(spreadsheet.id, {
+                        columns: { ...table.columns, [field.key]: event.target.value },
+                      })
+                    }
+                  >
+                    <option value="">请选择表头</option>
+                    {withSaved(table.columns[field.key] ?? '', columns).map((name) => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </select>
                 ))}
-              </div>
+                {info.error && (
+                  <div className="error-banner wps-purchase-error" role="alert">{info.error}</div>
+                )}
+              </>
             )}
           </div>
         )

@@ -489,6 +489,7 @@ export function buildWpsInspectSpreadsheetScript(input: {
   url: string
   sheetName?: string
   headerRow?: number
+  previewRows?: number
 }): string {
   const config = {
     taskSpaceName: input.taskSpaceName,
@@ -496,6 +497,7 @@ export function buildWpsInspectSpreadsheetScript(input: {
     url: input.url,
     sheetName: String(input.sheetName ?? ''),
     headerRow: positiveNumber(input.headerRow, 1),
+    previewRows: Math.max(0, Math.floor(Number(input.previewRows) || 0)),
     loginMessage: LOGIN_MESSAGE,
     pollIntervalMs: DEFAULT_POLL_INTERVAL_MS,
     pageWaitLimitMs: DEFAULT_PAGE_WAIT_LIMIT_MS,
@@ -538,6 +540,29 @@ async function runFlow(page) {
   const rowCount = Number(info.rowCount || 0);
   const colCount = Number(info.colCount || 0);
   const lastRow = firstRow + rowCount - 1;
+  if (CFG.previewRows > 0) {
+    if (rowCount <= 0 || colCount <= 0) {
+      return { status: 'ok', downloads: [], data: { firstRow: firstRow, rows: [] } };
+    }
+    const previewEnd = Math.min(lastRow, firstRow + CFG.previewRows - 1);
+    const preview = await runStep(page, {
+      step: 'readChunk',
+      sheetName: CFG.sheetName,
+      startRow: firstRow,
+      endRow: previewEnd,
+      firstCol: firstCol,
+      lastCol: firstCol + colCount - 1,
+      expectedRows: previewEnd - firstRow + 1,
+      expectedCols: colCount,
+    });
+    if (preview && preview.loginRequired) return loginRequired();
+    if (!preview || !preview.ok) {
+      if (preview && preview.pending) return failed('未找到金山文档表格接口，请确认已在 WPS 环境中登录并可打开该表格');
+      return failed((preview && preview.error) || '读取金山文档前几行失败');
+    }
+    const previewData = Array.isArray(preview.rows) ? preview.rows : [];
+    return { status: 'ok', downloads: [], data: { firstRow: firstRow, rows: previewData } };
+  }
   if (rowCount <= 0 || colCount <= 0 || CFG.headerRow < firstRow || CFG.headerRow > lastRow) {
     return failed('第 ' + CFG.headerRow + ' 行表头不存在');
   }

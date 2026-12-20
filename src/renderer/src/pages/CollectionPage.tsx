@@ -477,6 +477,7 @@ export default function CollectionPage(): JSX.Element {
           title={`配置 · ${configItem.name}`}
           onClose={closeConfig}
           closeDisabled={saving}
+          className={configItem.id === WPS_PURCHASE_ITEM_ID ? 'wps-purchase-modal-dialog' : undefined}
         >
           {error && (
             <div className="error-banner" role="alert">

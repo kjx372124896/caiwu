@@ -61,4 +61,7 @@ export interface CollectionItemInfo {
   tableTitle: string
 }
 
-export type WpsSpreadsheetInspectResult = { sheets: string[] } | { columns: string[] }
+export type WpsSpreadsheetInspectResult =
+  | { sheets: string[] }
+  | { columns: string[] }
+  | { previewRows: string[][]; firstRow: number }

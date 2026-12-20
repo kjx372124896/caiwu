@@ -417,8 +417,18 @@ describe('CollectionPage', () => {
       { itemId: 'jst-refunds', categoryId: null, accountIds: [], params: {}, enabled: true },
       { itemId: 'wps-purchase-registration', categoryId: null, accountIds: [], params: { tables: [] }, enabled: true },
     ] as CollectionBinding[])
-    api.collection.inspectWpsSpreadsheet.mockImplementation(async (input: { spreadsheetId: string; sheetName?: string }) => {
+    api.collection.inspectWpsSpreadsheet.mockImplementation(async (input: { spreadsheetId: string; sheetName?: string; previewRows?: number }) => {
       if (!input.sheetName) return { sheets: ['采购登记', '其他'] }
+      if (input.previewRows) {
+        return {
+          firstRow: 1,
+          previewRows: [
+            ['采购登记表', '', '', '', '', ''],
+            ['日期', '子订单号', '采购单号', '采购金额', '退款金额', '备注'],
+            ['2026-11-02', 'SO-1', 'PO-1', '10', '0', ''],
+          ],
+        }
+      }
       return { columns: ['日期', '子订单号', '采购单号', '采购金额', '退款金额', '备注'] }
     })
     const user = userEvent.setup()
@@ -433,28 +443,21 @@ describe('CollectionPage', () => {
     expect(api.collection.inspectWpsSpreadsheet).not.toHaveBeenCalled()
 
     await user.click(within(dialog).getByRole('checkbox', { name: /店铺一号/ }))
-    await user.click(within(dialog).getByRole('button', { name: '读取子表' }))
+    await user.click(within(dialog).getByRole('button', { name: '刷新子表' }))
     await waitFor(() =>
       expect(api.collection.inspectWpsSpreadsheet).toHaveBeenCalledWith({ spreadsheetId: 'ws-1' }),
     )
     await user.selectOptions(within(dialog).getByLabelText('子表'), '采购登记')
     await waitFor(() =>
       expect(api.collection.inspectWpsSpreadsheet).toHaveBeenCalledWith({
-        spreadsheetId: 'ws-1', sheetName: '采购登记', headerRow: 1,
+        spreadsheetId: 'ws-1', sheetName: '采购登记', previewRows: 10,
       }),
     )
+    const headerSelect = within(dialog).getByLabelText('表头行号')
     await waitFor(() =>
-      expect(
-        within(within(dialog).getByLabelText('日期')).getByRole('option', { name: '日期' }),
-      ).toBeInTheDocument(),
+      expect(within(headerSelect).getByRole('option', { name: /第 2 行/ })).toBeInTheDocument(),
     )
-    fireEvent.change(within(dialog).getByLabelText('表头行号'), { target: { value: '2' } })
-    await user.click(within(dialog).getByRole('button', { name: '读取表头' }))
-    await waitFor(() =>
-      expect(api.collection.inspectWpsSpreadsheet).toHaveBeenCalledWith({
-        spreadsheetId: 'ws-1', sheetName: '采购登记', headerRow: 2,
-      }),
-    )
+    await user.selectOptions(headerSelect, '2')
     const fieldLabels: Record<string, string> = {
       日期: '日期', 子订单编号: '子订单号', 采购单号: '采购单号',
       登记采购金额: '采购金额', 登记退款金额: '退款金额',
@@ -529,7 +532,7 @@ describe('CollectionPage', () => {
     const dialog = await screen.findByRole('dialog', { name: '配置 · WPS-采购登记' })
     await waitFor(() => expect(api.wpsSpreadsheets.list).toHaveBeenCalled())
     expect(within(dialog).getByLabelText('子表')).toHaveValue('采购登记')
-    expect(within(dialog).getByLabelText('表头行号')).toHaveValue(2)
+    expect(within(dialog).getByLabelText('表头行号')).toHaveValue('2')
     expect(within(dialog).getByLabelText('子订单编号')).toHaveValue('子订单号')
     expect(api.collection.inspectWpsSpreadsheet).not.toHaveBeenCalled()
   })

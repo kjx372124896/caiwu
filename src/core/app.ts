@@ -136,6 +136,7 @@ export interface WorkbenchApp {
       spreadsheetId: string
       sheetName?: string
       headerRow?: number
+      previewRows?: number
     }): Promise<WpsSpreadsheetInspectResult>
     /** Test-only helper (not part of WorkbenchApi / CHANNELS): resolves when the active run queue is idle. */
     whenIdle(): Promise<void>
@@ -387,6 +388,7 @@ export function createWorkbenchApp(options: {
       url: spreadsheet.url,
       sheetName: input.sheetName,
       headerRow: input.headerRow,
+      previewRows: input.previewRows,
     })
     const result = await runInspectScript(script)
     if (result.status === 'login_required') {
@@ -403,6 +405,20 @@ export function createWorkbenchApp(options: {
       result.data && typeof result.data === 'object'
         ? (result.data as Record<string, unknown>)
         : null
+    if (input.sheetName && input.previewRows) {
+      const rawRows = data && Array.isArray(data.rows) ? data.rows : null
+      if (!rawRows) throw new Error('读取金山文档前几行失败：返回数据无效')
+      const previewRows = rawRows.map((row) =>
+        Array.isArray(row)
+          ? row.map((cell) => (typeof cell === 'string' ? cell : String(cell ?? '')))
+          : [],
+      )
+      const firstRow =
+        data && Number.isFinite(Number(data.firstRow)) && Number(data.firstRow) >= 1
+          ? Math.trunc(Number(data.firstRow))
+          : 1
+      return { previewRows, firstRow }
+    }
     if (input.sheetName) {
       const columns =
         data && Array.isArray(data.columns)

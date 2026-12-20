@@ -2400,6 +2400,94 @@ body {
   gap: 6px;
 }
 
+/* WPS purchase mapping modal */
+.modal-dialog.wps-purchase-modal-dialog {
+  width: min(1240px, 100%);
+}
+
+.wps-purchase-config {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.wps-purchase-row {
+  display: grid;
+  grid-template-columns:
+    minmax(190px, 1fr)
+    minmax(150px, 170px)
+    minmax(170px, 220px)
+    repeat(5, minmax(112px, 140px));
+  gap: 8px;
+  align-items: center;
+  min-width: 1060px;
+}
+
+.wps-purchase-row-header {
+  padding: 0 2px;
+  color: #57606a;
+  font-size: 12px;
+}
+
+.wps-purchase-table-label {
+  min-width: 0;
+  align-items: flex-start;
+}
+
+.wps-purchase-table-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wps-purchase-control {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wps-purchase-control select {
+  flex: 1;
+  min-width: 0;
+}
+
+.wps-purchase-row select,
+.wps-refresh-button {
+  padding: 6px 8px;
+  border: 1px solid #cfd4da;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1f2328;
+  font-size: 13px;
+}
+
+.wps-refresh-button {
+  flex-shrink: 0;
+  width: 28px;
+  height: 30px;
+  padding: 0;
+  color: #57606a;
+  cursor: pointer;
+}
+
+.wps-refresh-button:hover:not(:disabled) {
+  border-color: #1a56db;
+  color: #1a56db;
+}
+
+.wps-refresh-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.wps-purchase-error {
+  grid-column: 2 / -1;
+}
+
 /* WPS online spreadsheet modal */
 .modal-dialog.wps-spreadsheet-modal-dialog {
   width: min(920px, 100%);

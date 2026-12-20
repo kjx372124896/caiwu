@@ -77,6 +77,20 @@ describe('WPS purchase registration scripts', () => {
     expect(script).toContain('"headerRow":3')
     expect(script).toContain('columns')
   })
+
+  it('generates a preview script for reading the first rows of a sheet', () => {
+    const script = buildWpsInspectSpreadsheetScript({
+      taskSpaceName: 'wb-inspect',
+      profileDirName: 'WPS',
+      url: 'https://www.kdocs.cn/l/abc',
+      sheetName: '采购登记',
+      previewRows: 10,
+    })
+    expect(script).toContain('"sheetName":"采购登记"')
+    expect(script).toContain('"previewRows":10')
+    expect(script).toContain('CFG.previewRows > 0')
+    expect(script).toContain('data: { firstRow: firstRow, rows: previewData }')
+  })
 })
 
 describe('generated script helpers', () => {

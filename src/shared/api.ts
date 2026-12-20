@@ -90,6 +90,7 @@ export interface WorkbenchApi {
       spreadsheetId: string
       sheetName?: string
       headerRow?: number
+      previewRows?: number
     }): Promise<WpsSpreadsheetInspectResult>
   }
   wpsSpreadsheets: {
