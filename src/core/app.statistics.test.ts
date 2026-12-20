@@ -6,6 +6,7 @@ import type { IngestRawFileInput, ServerApiClient } from '../shared/serverApi'
 import { createServerApiClient } from './server/client'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import type { StatResult } from './statistics/types'
+import type { ProcurementReconciliationResult } from './statistics/procurementReconciliation'
 import type { TokenStore } from './settings/localConfig'
 
 function makeStatResult(storeId: string): StatResult {
@@ -37,6 +38,59 @@ function makeStatResult(storeId: string): StatResult {
         message: '金额无法解析',
       },
     ],
+  }
+}
+
+function emptyProcurementResult(period: string): ProcurementReconciliationResult {
+  return {
+    period,
+    sources: {
+      procurementAlipay: { tableFound: false, rowCount: 0, missingColumns: [] },
+      alibabaOrders: { tableFound: false, rowCount: 0, missingColumns: [] },
+      purchaseRegistration: { tableFound: false, rowCount: 0, missingColumns: [] },
+    },
+    warnings: [],
+    accounts: [],
+    summary: {
+      alipayPaymentCount: 0,
+      alipayPaymentCents: 0,
+      alipayRefundCount: 0,
+      alipayRefundCents: 0,
+      alipayNetCents: 0,
+      allocatedPaymentCents: 0,
+      unallocatedPaymentCents: 0,
+      allocatedRefundCents: 0,
+      unallocatedRefundCents: 0,
+      alibabaOrderCount: 0,
+      alibabaPaidOrderCount: 0,
+      alibabaPaidCents: 0,
+      alibabaDiffCents: 0,
+      registeredNetCents: 0,
+      registeredOrderCount: 0,
+      registeredNetDiffCents: 0,
+      abnormalOrderCount: 0,
+      issueCounts: {
+        missing_registration: 0,
+        purchase_diff: 0,
+        refund_diff: 0,
+        alibaba_missing: 0,
+        alibaba_diff: 0,
+        alipay_payment_unmatched: 0,
+        registration_pending: 0,
+        multi_account_payment: 0,
+        multi_store_registration: 0,
+      },
+      pendingRegistrationCount: 0,
+      pendingRegistrationPurchaseCents: 0,
+      pendingRegistrationRefundCents: 0,
+    },
+    orders: [],
+    storeSummaries: [],
+    unregisteredSummary: { missingOrderCount: 0, alipayNetCents: 0 },
+    pendingRegistrations: [],
+    unmatchedPayments: [],
+    unmatchedIncomes: [],
+    transfers: [],
   }
 }
 
@@ -74,6 +128,9 @@ function fakeClient(overrides: Partial<ServerApiClient> = {}): ServerApiClient {
     listRawFiles: vi.fn().mockResolvedValue([]),
     hasAccountData: vi.fn().mockResolvedValue(false),
     computeStatistic: vi.fn(),
+    procurementReconciliation: vi.fn().mockImplementation(async (period: string) => ({
+      ...emptyProcurementResult(period),
+    })),
     ...overrides,
   } as unknown as ServerApiClient
 }
@@ -188,6 +245,17 @@ describe('workbench statistics with server compute', () => {
       message: '金额无法解析',
       disposition: 'pending',
     })
+  })
+
+  it('forwards procurement reconciliation to the server client', async () => {
+    const result = emptyProcurementResult('2026-11')
+    result.summary.alipayPaymentCents = 123
+    const procurementReconciliation = vi.fn().mockResolvedValue(result)
+    const app = openApp({
+      client: fakeClient({ procurementReconciliation: procurementReconciliation as never }),
+    })
+    await expect(app.statistics.procurementReconciliation('2026-11')).resolves.toBe(result)
+    expect(procurementReconciliation).toHaveBeenCalledWith('2026-11')
   })
 
   it('records a failed run locally and keeps going when compute throws', async () => {

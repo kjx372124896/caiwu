@@ -11,6 +11,7 @@ import type {
 } from '../../core/data/datasets'
 import type { BillAccountMapping } from '../../core/imports/accountMappings'
 import type { StatResult } from '../../core/statistics/types'
+import type { ProcurementReconciliationResult } from '../../core/statistics/procurementReconciliation'
 import type {
   AuthUser,
   IngestRawFileInput,
@@ -236,6 +237,12 @@ export function createServerApiClient(opts: ServerApiClientOptions): ServerApiCl
     },
     computeStatistic(input) {
       return requestJson<StatResult>('/api/statistics/compute', { body: input })
+    },
+    procurementReconciliation(period) {
+      return requestJson<ProcurementReconciliationResult>(
+        '/api/statistics/procurement-reconciliation',
+        { body: { period } },
+      )
     },
   }
 }

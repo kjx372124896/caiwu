@@ -27,6 +27,7 @@ import type { BillAccountMapping } from '../core/imports/accountMappings'
 import type { StatBinding, StatisticsBindings } from '../core/statistics/bindings'
 import type { Disposition, LatestStatRun } from '../core/statistics/runner'
 import type { StatItemInfo } from '../core/statistics/types'
+import type { ProcurementReconciliationResult } from '../core/statistics/procurementReconciliation'
 import type { AuthUser, IngestRawFileResult } from './serverApi'
 
 export interface WorkbenchApi {
@@ -127,6 +128,7 @@ export interface WorkbenchApi {
     ): Promise<StatBinding>
     run(input: { period: string }): Promise<{ runIds: Record<string, string> }>
     latest(itemId: string, period: string): Promise<LatestStatRun | null>
+    procurementReconciliation(period: string): Promise<ProcurementReconciliationResult>
   }
   exceptions: {
     setDisposition(

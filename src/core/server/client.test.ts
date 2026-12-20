@@ -67,6 +67,25 @@ describe('ServerApiClient', () => {
     expect(onUnauthorized).toHaveBeenCalledTimes(1)
   })
 
+  it('computes procurement reconciliation through the statistics endpoint', async () => {
+    const payload = { period: '2026-11', orders: [], summary: { alipayPaymentCents: 0 } }
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ result: payload }))
+    const client = createServerApiClient({
+      baseUrl: 'http://srv/',
+      token: 't',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    await expect(client.procurementReconciliation('2026-11')).resolves.toEqual(payload)
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('http://srv/api/statistics/procurement-reconciliation')
+    expect(init.method).toBe('POST')
+    expect(init.headers).toMatchObject({
+      Authorization: 'Bearer t',
+      'Content-Type': 'application/json',
+    })
+    expect(JSON.parse(String(init.body))).toEqual({ period: '2026-11' })
+  })
+
   it('logs in without an Authorization header', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
       jsonResponse({

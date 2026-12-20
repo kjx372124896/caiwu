@@ -49,7 +49,7 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'removeBillAccountMapping',
   ],
   wpsSpreadsheets: ['list', 'replaceForAccount'],
-  statistics: ['items', 'bindings', 'saveBinding', 'run', 'latest'],
+  statistics: ['items', 'bindings', 'saveBinding', 'run', 'latest', 'procurementReconciliation'],
   exceptions: ['setDisposition'],
 }
 
@@ -69,7 +69,7 @@ describe('ipc channels', () => {
 
     const channels = leafChannels()
     expect(new Set(channels).size).toBe(channels.length)
-    expect(channels).toHaveLength(54)
+    expect(channels).toHaveLength(55)
 
     const tree = CHANNELS as unknown as Record<string, Record<string, string>>
     for (const [domain, methods] of Object.entries(tree)) {
@@ -95,6 +95,7 @@ describe('registerIpc', () => {
   const listBillAccountMappings = vi.fn()
   const saveBillAccountMapping = vi.fn()
   const removeBillAccountMapping = vi.fn()
+  const procurementReconciliation = vi.fn()
 
   const call = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const listener = handlers.get(channel)
@@ -134,6 +135,7 @@ describe('registerIpc', () => {
         listRawFiles: async () => [],
         hasAccountData: async () => false,
         computeStatistic: async () => ({ metrics: [], details: [], exceptions: [] }),
+        procurementReconciliation,
       }) as unknown as Parameters<typeof createWorkbenchApp>[0]['serverClientFactory'] extends ((o: infer O) => infer R) | undefined ? R : never,
     })
     writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ serverUrl: 'http://srv', profileRoot: defaultRoot }), 'utf8')
@@ -143,6 +145,7 @@ describe('registerIpc', () => {
     listBillAccountMappings.mockReset().mockResolvedValue([])
     saveBillAccountMapping.mockReset().mockResolvedValue({})
     removeBillAccountMapping.mockReset().mockResolvedValue(undefined)
+    procurementReconciliation.mockReset().mockResolvedValue({ period: '2026-11' })
     showItemInFolder = vi.fn<IpcExtras['showItemInFolder']>(() => {})
     const fakeIpc = {
       handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => {
@@ -251,6 +254,10 @@ describe('registerIpc', () => {
     expect(await call(CHANNELS.collection.listBatches)).toEqual([])
     expect(await call(CHANNELS.data.listRawFiles)).toEqual([])
     expect(await call(CHANNELS.statistics.latest, 'store-sales-expense', '2026-11')).toBeNull()
+    expect(await call(CHANNELS.statistics.procurementReconciliation, '2026-11')).toEqual({
+      period: '2026-11',
+    })
+    expect(procurementReconciliation).toHaveBeenCalledWith('2026-11')
 
     await expect(
       call(CHANNELS.statistics.saveBinding, 'store-sales-expense', {

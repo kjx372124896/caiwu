@@ -1,681 +1,799 @@
-import { useEffect, useRef, useState, type JSX } from 'react'
-import type { Account } from '../../../core/accounts/accounts'
-import type { Category } from '../../../core/accounts/categories'
-import type { ParamField } from '../../../core/collection/types'
+import { useEffect, useMemo, useState, type JSX } from 'react'
 import { formatCents } from '../../../core/money'
-import type { StatBinding } from '../../../core/statistics/bindings'
-import type { Disposition, ExceptionRow, LatestStatRun } from '../../../core/statistics/runner'
-import type { StatItemInfo } from '../../../core/statistics/types'
+import type {
+  AlipayFlowRow,
+  OrderIssueCode,
+  OrderReconciliationRow,
+  PendingRegistrationRow,
+  ProcurementReconciliationResult,
+  UnmatchedPaymentFlow,
+} from '../../../core/statistics/procurementReconciliation'
+import {
+  buildProcurementView,
+  type ProcurementStatusFilter,
+} from '../../../core/statistics/procurementReconciliationView'
 import MonthPicker from '../components/MonthPicker'
 import { lastMonth } from '../utils'
 
-interface ItemDraft {
-  storeCategoryId: string
-  params: Record<string, unknown>
-  enabled: boolean
+const PAGE_SIZE = 50
+
+const ISSUE_LABELS: Record<OrderIssueCode, string> = {
+  missing_registration: '少登记',
+  purchase_diff: '采购金额差异',
+  refund_diff: '退款差异',
+  alibaba_missing: '1688漏单',
+  alibaba_diff: '1688金额不一致',
+  alipay_payment_unmatched: '未匹配支付宝',
+  registration_pending: '登记待确认',
+  multi_account_payment: '多账号付款',
+  multi_store_registration: '多店铺登记',
 }
 
-const DISPOSITION_LABELS: Record<Disposition, string> = {
-  pending: '待处理',
-  handled: '已处理',
-  ignored: '已忽略',
+const STATUS_OPTIONS: ReadonlyArray<{ value: ProcurementStatusFilter; label: string }> = [
+  { value: 'all', label: '全部' },
+  { value: 'abnormal', label: '有异常' },
+  { value: 'missing_registration', label: '少登记' },
+  { value: 'amount_diff', label: '金额差异' },
+  { value: 'refund_diff', label: '退款差异' },
+  { value: 'alibaba_missing', label: '1688漏单' },
+  { value: 'alipay_payment_unmatched', label: '未匹配支付宝' },
+  { value: 'registration_pending', label: '登记待确认' },
+  { value: 'consistent', label: '一致' },
+  { value: 'unpaid', label: '未付款/0元' },
+]
+
+const PENDING_REASON_LABELS: Record<PendingRegistrationRow['reason'], string> = {
+  missing_order_no: '缺少采购单号',
+  invalid_amount: '金额格式错误',
+  multi_order_unresolved: '多单号无法唯一归属',
 }
 
-const DISPOSITION_ACTIONS: ReadonlyArray<{ disposition: Disposition; label: string }> = [
-  { disposition: 'handled', label: '已处理' },
-  { disposition: 'ignored', label: '已忽略' },
-  { disposition: 'pending', label: '待处理' },
-]
-
-const DETAIL_COLUMN_ORDER: ReadonlyArray<string> = [
-  'storeId',
-  'storeName',
-  'orderCount',
-  'orderSalesCents',
-  'refundCount',
-  'refundCents',
-  'expenseCents',
-  'salesCents',
-  'netCents',
-]
-
-const DETAIL_HEADERS: Record<string, string> = {
-  storeId: '店铺ID',
-  storeName: '店铺',
-  orderCount: '订单数',
-  orderSalesCents: '订单销售额',
-  refundCount: '退款笔数',
-  refundCents: '退款金额',
-  expenseCents: '支出',
-  salesCents: '销售额',
-  netCents: '净额',
+const TRANSACTION_KIND_LABELS: Record<string, string> = {
+  payment: '直接付款',
+  refund: '退款',
+  batch_payment: '批量付款分摊',
 }
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-function buildDraft(
-  item: StatItemInfo,
-  binding: StatBinding | undefined,
-): ItemDraft {
-  const params: Record<string, unknown> = { ...(binding?.params ?? {}) }
-  for (const field of item.paramFields) {
-    if (params[field.key] === undefined) params[field.key] = field.default
-  }
-  return {
-    storeCategoryId: binding?.storeCategoryId ?? '',
-    params,
-    enabled: binding ? binding.enabled : true,
-  }
+function money(cents: number | null | undefined): string {
+  if (cents === null || cents === undefined) return '—'
+  return `¥${formatCents(cents)}`
 }
 
-function canonicalValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalValue)
-  if (value !== null && typeof value === 'object') {
-    const record = value as Record<string, unknown>
-    const out: Record<string, unknown> = {}
-    for (const key of Object.keys(record).sort()) out[key] = canonicalValue(record[key])
-    return out
-  }
-  return value
+function signedMoney(cents: number): string {
+  if (cents === 0) return '¥0.00'
+  return `${cents > 0 ? '+' : '-'}¥${formatCents(Math.abs(cents))}`
 }
 
-function bindingSignature(binding: StatBinding | undefined): string {
-  if (!binding) return ''
-  return JSON.stringify({
-    storeCategoryId: binding.storeCategoryId,
-    enabled: binding.enabled,
-    params: canonicalValue(binding.params),
-  })
+function orderStatusLabel(row: OrderReconciliationRow): string {
+  if (row.status === 'consistent') return '一致'
+  if (row.status === 'unpaid') return '未付款'
+  if (row.status === 'zero_paid') return '0 元订单'
+  return '异常'
 }
 
-function exceptionStatus(ex: ExceptionRow): string {
-  if (!ex.isOpen) return '已消除'
-  return DISPOSITION_LABELS[ex.disposition] ?? ex.disposition
-}
-
-function exceptionStatusClass(ex: ExceptionRow): string {
-  if (!ex.isOpen) return 'badge'
-  if (ex.disposition === 'handled') return 'badge status-handled'
-  if (ex.disposition === 'ignored') return 'badge status-ignored'
+function statusClass(row: OrderReconciliationRow): string {
+  if (row.status === 'consistent') return 'badge badge-success'
+  if (row.status === 'abnormal') return 'badge badge-danger'
   return 'badge'
 }
 
-function formatDetailCell(key: string, value: string | number | null): string {
-  if (value === null || value === undefined) return '—'
-  if (key.endsWith('Cents') && typeof value === 'number') return `¥${formatCents(value)}`
-  return String(value)
-}
-
-function hasStoreId(row: Record<string, string | number | null>): boolean {
-  const value = row.storeId
-  return value !== null && value !== undefined && value !== ''
-}
-
-function detailKeys(rows: Record<string, string | number | null>[]): string[] {
-  const present = new Set<string>()
-  for (const row of rows) {
-    for (const key of Object.keys(row)) present.add(key)
-  }
-  const ordered: string[] = []
-  for (const key of DETAIL_COLUMN_ORDER) {
-    if (present.has(key)) {
-      ordered.push(key)
-      present.delete(key)
-    }
-  }
-  // Unknown keys keep their first-seen order.
-  for (const row of rows) {
-    for (const key of Object.keys(row)) {
-      if (present.has(key)) {
-        ordered.push(key)
-        present.delete(key)
-      }
-    }
-  }
-  return ordered
-}
-
-function StatItemCard(props: {
-  item: StatItemInfo
-  binding: StatBinding | undefined
-  categories: Category[]
-  onSave: (itemId: string, draft: ItemDraft) => Promise<void>
-}): JSX.Element {
-  const { item, binding, categories, onSave } = props
-  const signature = bindingSignature(binding)
-  const syncedSignatureRef = useRef(signature)
-  const [draft, setDraft] = useState<ItemDraft>(() => buildDraft(item, binding))
-  const [saved, setSaved] = useState(false)
-  const [saving, setSaving] = useState(false)
-
-  useEffect(() => {
-    // Re-sync only when this item's persisted binding content changes; reloading
-    // all bindings after another card saves must keep this card's unsaved edits.
-    if (syncedSignatureRef.current === signature) return
-    syncedSignatureRef.current = signature
-    setDraft(buildDraft(item, binding))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature])
-
-  const setParam = (key: string, value: unknown): void => {
-    setSaved(false)
-    setDraft((current) => ({ ...current, params: { ...current.params, [key]: value } }))
-  }
-
-  const handleSave = async (): Promise<void> => {
-    setSaving(true)
-    const params: Record<string, unknown> = {}
-    for (const field of item.paramFields) {
-      const value = draft.params[field.key]
-      params[field.key] = value !== undefined ? value : field.default
-    }
-    try {
-      await onSave(item.id, {
-        storeCategoryId: draft.storeCategoryId,
-        params,
-        enabled: draft.enabled,
-      })
-      setSaved(true)
-    } catch {
-      // The parent shows the error banner; keep the current draft untouched.
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const renderParamField = (field: ParamField): JSX.Element => {
-    const id = `statistics-${item.id}-param-${field.key}`
-    const value = draft.params[field.key]
-    if (field.kind === 'boolean') {
-      return (
-        <label className="checkbox-label" key={field.key} htmlFor={id}>
-          <input
-            id={id}
-            type="checkbox"
-            checked={Boolean(value)}
-            onChange={(e) => setParam(field.key, e.target.checked)}
-          />
-          {field.label}
-        </label>
-      )
-    }
-    if (field.kind === 'number') {
-      return (
-        <div className="form-row" key={field.key}>
-          <label htmlFor={id}>{field.label}</label>
-          <input
-            id={id}
-            type="number"
-            value={value === undefined || value === null ? '' : String(value)}
-            onChange={(e) =>
-              setParam(field.key, e.target.value === '' ? 0 : Number(e.target.value))
-            }
-          />
-        </div>
-      )
-    }
-    return (
-      <div className="form-row" key={field.key}>
-        <label htmlFor={id}>{field.label}</label>
-        <input
-          id={id}
-          type="text"
-          value={value === undefined || value === null ? '' : String(value)}
-          onChange={(e) => setParam(field.key, e.target.value)}
-        />
-      </div>
-    )
-  }
-
+function MetricCard(props: { label: string; value: string; sub?: string }): JSX.Element {
   return (
-    <article className="card collection-item" aria-label={item.name}>
-      <div className="collection-item-head">
-        <h3>{item.name}</h3>
-        <code className="item-key">{item.id}</code>
-      </div>
-      <p className="item-meta collection-item-desc">{item.description}</p>
+    <section className="metric-card" role="group" aria-label={props.label}>
+      <div className="metric-label">{props.label}</div>
+      <div className="metric-value">{props.value}</div>
+      {props.sub && <div className="metric-sub">{props.sub}</div>}
+    </section>
+  )
+}
 
-      {item.paramFields.length > 0 && (
-        <div className="param-fields">{item.paramFields.map(renderParamField)}</div>
-      )}
+function alipayFlowDescription(flow: AlipayFlowRow): string {
+  return flow.productName || flow.remark || flow.businessType || '—'
+}
 
-      <div className="form-row">
-        <label htmlFor={`statistics-${item.id}-store-category`}>店铺分类</label>
-        <select
-          id={`statistics-${item.id}-store-category`}
-          value={draft.storeCategoryId}
-          onChange={(e) => {
-            const storeCategoryId = e.target.value
-            setSaved(false)
-            setDraft((current) => ({ ...current, storeCategoryId }))
-          }}
-        >
-          <option value="">未绑定分类</option>
-          {categories.map((cat) => (
-            <option key={cat.id} value={cat.id}>
-              {cat.name}
-            </option>
-          ))}
-        </select>
-      </div>
+function UnmatchedPaymentRow({ row }: { row: UnmatchedPaymentFlow }): JSX.Element {
+  return (
+    <tr>
+      <td>{row.flow.accountName}</td>
+      <td>{row.flow.occurredAt}</td>
+      <td>{row.flow.flowNo ?? '—'}</td>
+      <td className="num">{money(row.flow.expenseCents)}</td>
+      <td>{row.reasonText}</td>
+      <td>
+        {row.candidateOrders.length === 0 ? (
+          '—'
+        ) : (
+          <ul className="recon-candidate-list">
+            {row.candidateOrders.map((candidate) => (
+              <li key={candidate.orderNo}>
+                <span>{candidate.orderNo}</span>{' '}
+                <span>{money(candidate.amountCents)}</span>{' '}
+                <span>{candidate.paidTime ?? '—'}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </td>
+    </tr>
+  )
+}
 
-      <label className="checkbox-label">
-        <input
-          type="checkbox"
-          checked={draft.enabled}
-          onChange={(e) => {
-            setSaved(false)
-            setDraft((current) => ({ ...current, enabled: e.target.checked }))
-          }}
-        />
-        启用
-      </label>
-
-      <div className="inline-actions">
-        <button type="button" disabled={saving} onClick={() => void handleSave()}>
-          保存绑定
-        </button>
-        {saved && (
-          <span className="saved-hint" role="status">
-            已保存
-          </span>
+function OrderDetail(props: {
+  order: OrderReconciliationRow
+}): JSX.Element {
+  const { order } = props
+  return (
+    <div className="recon-expanded">
+      <div>
+        <h4>支付宝流水</h4>
+        {order.transactions.length === 0 ? (
+          <p className="empty-hint">暂无支付宝流水</p>
+        ) : (
+          <table className="data-table" aria-label={`订单 ${order.orderNo} 支付宝流水`}>
+            <thead>
+              <tr>
+                <th>账号</th>
+                <th>时间</th>
+                <th>流水号</th>
+                <th>类型</th>
+                <th>金额</th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              {order.transactions.map((transaction) => (
+                <tr key={`${transaction.flowKey}:${transaction.kind}:${transaction.amountCents}`}>
+                  <td>{transaction.accountName}</td>
+                  <td>{transaction.occurredAt}</td>
+                  <td>{transaction.flowNo ?? '—'}</td>
+                  <td>{TRANSACTION_KIND_LABELS[transaction.kind] ?? transaction.kind}</td>
+                  <td className="num">
+                    {transaction.kind === 'batch_payment'
+                      ? `整笔 ${money(transaction.wholeAmountCents)}，归属本单 ${money(transaction.amountCents)}`
+                      : money(transaction.amountCents)}
+                  </td>
+                  <td>
+                    {transaction.productName || transaction.remark || transaction.businessType || '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
       </div>
-    </article>
+      <div>
+        <h4>采购登记明细</h4>
+        {order.registrationRows.length === 0 ? (
+          <p className="empty-hint">暂无采购登记明细</p>
+        ) : (
+          <table className="data-table" aria-label={`订单 ${order.orderNo} 采购登记明细`}>
+            <thead>
+              <tr>
+                <th>店铺</th>
+                <th>日期</th>
+                <th>子订单编号</th>
+                <th>原始采购单号</th>
+                <th>采购金额</th>
+                <th>退款金额</th>
+              </tr>
+            </thead>
+            <tbody>
+              {order.registrationRows.map((row, index) => (
+                <tr key={`${row.storeName}:${row.subOrderNo}:${index}`}>
+                  <td>{row.storeName || '—'}</td>
+                  <td>{row.date || '—'}</td>
+                  <td>{row.subOrderNo || '—'}</td>
+                  <td>
+                    {row.rawPurchaseNo || '—'}
+                    {row.assignment === 'multi_order_unique' && (
+                      <span className="metric-note">（多单号唯一映射）</span>
+                    )}
+                  </td>
+                  <td className="num">{money(row.purchaseAmountCents)}</td>
+                  <td className="num">{money(row.refundAmountCents)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
   )
 }
 
 export default function StatisticsPage(): JSX.Element {
-  const [items, setItems] = useState<StatItemInfo[]>([])
-  const [bindings, setBindings] = useState<StatBinding[]>([])
-  const [categories, setCategories] = useState<Category[]>([])
-  const [accounts, setAccounts] = useState<Account[]>([])
+  const [activeTab, setActiveTab] = useState<'procurement' | 'ledger'>('procurement')
   const [period, setPeriod] = useState<string>(() => lastMonth())
-  const [selectedStoreId, setSelectedStoreId] = useState('')
-  const [latestByItem, setLatestByItem] = useState<Record<string, LatestStatRun | null>>({})
-  const [metaLoaded, setMetaLoaded] = useState(false)
-  const [latestLoaded, setLatestLoaded] = useState(false)
+  const [result, setResult] = useState<ProcurementReconciliationResult | null>(null)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [running, setRunning] = useState(false)
+  const [refreshKey, setRefreshKey] = useState(0)
 
-  const mountedRef = useRef(true)
-  const requestSeqRef = useRef(0)
-  const periodRef = useRef(period)
-  periodRef.current = period
+  const [accountId, setAccountId] = useState('')
+  const [storeName, setStoreName] = useState('')
+  const [status, setStatus] = useState<ProcurementStatusFilter>('all')
+  const [keyword, setKeyword] = useState('')
+  const [page, setPage] = useState(1)
+  const [expandedOrderNo, setExpandedOrderNo] = useState<string | null>(null)
+  const [transfersOpen, setTransfersOpen] = useState(false)
 
-  const fetchLatest = async (
-    itemList: StatItemInfo[],
-    bindingList: StatBinding[],
-    targetPeriod: string,
-  ): Promise<void> => {
-    const seq = ++requestSeqRef.current
-    const targets = itemList.filter((item) => {
-      const binding = bindingList.find((candidate) => candidate.itemId === item.id)
-      return Boolean(binding && binding.enabled && binding.storeCategoryId)
-    })
-    try {
-      const results = await Promise.all(
-        targets.map((item) => window.workbench.statistics.latest(item.id, targetPeriod)),
-      )
-      if (
-        !mountedRef.current ||
-        seq !== requestSeqRef.current ||
-        targetPeriod !== periodRef.current
-      ) {
-        return
-      }
-      const next: Record<string, LatestStatRun | null> = {}
-      targets.forEach((item, index) => {
-        next[item.id] = results[index] ?? null
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    setResult(null)
+    setPage(1)
+    setExpandedOrderNo(null)
+    window.workbench.statistics
+      .procurementReconciliation(period)
+      .then((next) => {
+        if (cancelled) return
+        setResult(next)
+        setLoading(false)
       })
-      setLatestByItem(next)
-      setLatestLoaded(true)
-    } catch (err) {
-      if (
-        mountedRef.current &&
-        seq === requestSeqRef.current &&
-        targetPeriod === periodRef.current
-      ) {
+      .catch((err: unknown) => {
+        if (cancelled) return
         setError(errorMessage(err))
-        setLatestLoaded(true)
-      }
-    }
-  }
-
-  const reloadItem = async (itemId: string): Promise<void> => {
-    const seq = requestSeqRef.current
-    const targetPeriod = periodRef.current
-    const result = await window.workbench.statistics.latest(itemId, targetPeriod)
-    if (
-      !mountedRef.current ||
-      seq !== requestSeqRef.current ||
-      targetPeriod !== periodRef.current
-    ) {
-      return
-    }
-    setLatestByItem((current) => ({ ...current, [itemId]: result ?? null }))
-  }
-
-  useEffect(() => {
-    mountedRef.current = true
-    const load = async (): Promise<void> => {
-      setError(null)
-      try {
-        const [itemList, bindingList, categoryList, accountList] = await Promise.all([
-          window.workbench.statistics.items(),
-          window.workbench.statistics.bindings(),
-          window.workbench.categories.list(),
-          window.workbench.accounts.list(),
-        ])
-        if (!mountedRef.current) return
-        setItems(itemList)
-        setBindings(bindingList)
-        setCategories(categoryList)
-        setAccounts(accountList)
-        setMetaLoaded(true)
-      } catch (err) {
-        if (mountedRef.current) setError(errorMessage(err))
-      }
-    }
-    void load()
+        setLoading(false)
+      })
     return () => {
-      mountedRef.current = false
+      cancelled = true
     }
-  }, [])
+  }, [period, refreshKey])
 
-  useEffect(() => {
-    if (!metaLoaded) return
-    // 账期变化时先清空旧结果，避免新账期下短暂显示旧账期数据。
-    setLatestByItem({})
-    setLatestLoaded(false)
-    void fetchLatest(items, bindings, period)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [metaLoaded, period])
+  const view = useMemo(() => {
+    if (!result) return null
+    return buildProcurementView(result, { accountId, storeName, status, keyword })
+  }, [result, accountId, storeName, status, keyword])
 
-  const handleSave = async (itemId: string, draft: ItemDraft): Promise<void> => {
-    setError(null)
-    try {
-      await window.workbench.statistics.saveBinding(itemId, {
-        storeCategoryId: draft.storeCategoryId || null,
-        enabled: draft.enabled,
-        params: draft.params,
-      })
-      const list = await window.workbench.statistics.bindings()
-      if (!mountedRef.current) return
-      setBindings(list)
-      await fetchLatest(items, list, period)
-    } catch (err) {
-      if (mountedRef.current) setError(errorMessage(err))
-      throw err
-    }
-  }
-
-  const handleRun = async (): Promise<void> => {
-    setError(null)
-    setRunning(true)
-    try {
-      await window.workbench.statistics.run({ period })
-      if (!mountedRef.current) return
-      await fetchLatest(items, bindings, period)
-    } catch (err) {
-      if (mountedRef.current) setError(errorMessage(err))
-    } finally {
-      if (mountedRef.current) setRunning(false)
-    }
-  }
-
-  const handleDisposition = async (
-    itemId: string,
-    exceptionId: number,
-    disposition: Disposition,
-  ): Promise<void> => {
-    setError(null)
-    try {
-      await window.workbench.exceptions.setDisposition(exceptionId, { disposition })
-      if (!mountedRef.current) return
-      await reloadItem(itemId)
-    } catch (err) {
-      if (mountedRef.current) setError(errorMessage(err))
-    }
-  }
-
-  const bindingByItem = new Map<string, StatBinding>()
-  for (const binding of bindings) {
-    if (binding) bindingByItem.set(binding.itemId, binding)
-  }
-
-  const firstBound = bindings.find((binding) => binding.enabled && binding.storeCategoryId)
-  const storeCategoryId = firstBound?.storeCategoryId ?? null
-  const storeAccounts = storeCategoryId
-    ? accounts.filter((account) => account.categoryId === storeCategoryId)
-    : []
-  const visibleStores = selectedStoreId
-    ? storeAccounts.filter((account) => account.id === selectedStoreId)
-    : storeAccounts
-
-  const itemsWithResult = items.filter((item) => latestByItem[item.id] != null)
-
-  interface SummaryColumn {
-    itemId: string
-    metricKey: string
-    header: string
-  }
-  const summaryColumns: SummaryColumn[] = []
-  for (const item of itemsWithResult) {
-    const run = latestByItem[item.id]
-    if (!run) continue
-    const labelsByKey = new Map<string, string>()
-    const keys: string[] = []
-    for (const metric of run.metrics) {
-      if (!labelsByKey.has(metric.key)) {
-        labelsByKey.set(metric.key, metric.label)
-        keys.push(metric.key)
+  const storeOptions = useMemo(() => {
+    if (!result) return []
+    const names = new Set<string>()
+    for (const store of result.storeSummaries) if (store.storeName) names.add(store.storeName)
+    for (const order of result.orders) {
+      for (const registration of order.registrationRows) {
+        if (registration.storeName) names.add(registration.storeName)
       }
     }
-    for (const key of keys) {
-      summaryColumns.push({
-        itemId: item.id,
-        metricKey: key,
-        header: `${item.name}-${labelsByKey.get(key) ?? key}`,
-      })
+    for (const pending of result.pendingRegistrations) {
+      if (pending.storeName) names.add(pending.storeName)
     }
-  }
+    return [...names].sort((a, b) => a.localeCompare(b))
+  }, [result])
 
-  const summaryCell = (itemId: string, metricKey: string, storeId: string): string => {
-    const run = latestByItem[itemId]
-    if (!run) return '—'
-    const metric = run.metrics.find(
-      (candidate) => candidate.storeId === storeId && candidate.key === metricKey,
-    )
-    return metric ? `¥${formatCents(metric.valueCents)}` : '—'
-  }
+  const hasAlipayData = Boolean(
+    result &&
+      result.sources.procurementAlipay.tableFound &&
+      result.sources.procurementAlipay.missingColumns.length === 0 &&
+      result.sources.procurementAlipay.rowCount > 0,
+  )
 
-  const hasAnyResult = itemsWithResult.length > 0
+  const pageCount = view ? Math.max(1, Math.ceil(view.orders.length / PAGE_SIZE)) : 1
+  const safePage = Math.min(page, pageCount)
+  const pagedOrders = view
+    ? view.orders.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
+    : []
 
   return (
-    <section className="accounts-page collection-page statistics-page">
+    <section className="accounts-page recon-page">
+      <div className="finance-head">
+        <h2>财务统计</h2>
+        <div className="finance-tabs" aria-label="财务统计导航">
+          <button
+            type="button"
+            className={activeTab === 'procurement' ? 'finance-tab active' : 'finance-tab'}
+            aria-pressed={activeTab === 'procurement'}
+            onClick={() => setActiveTab('procurement')}
+          >
+            采购对账
+          </button>
+          <button
+            type="button"
+            className={activeTab === 'ledger' ? 'finance-tab active' : 'finance-tab'}
+            aria-pressed={activeTab === 'ledger'}
+            onClick={() => setActiveTab('ledger')}
+          >
+            总账
+          </button>
+        </div>
+      </div>
+
       {error && (
-        <div className="error-banner" role="alert">
-          {error}
+        <div className="error-banner recon-error" role="alert">
+          <span>{error}</span>
+          <button type="button" onClick={() => setRefreshKey((key) => key + 1)}>
+            重试
+          </button>
         </div>
       )}
 
-      <section className="card">
-        <h2>财务统计</h2>
-        <div className="toolbar collection-toolbar statistics-toolbar">
-          <label htmlFor="statistics-period">账期</label>
-          <MonthPicker id="statistics-period" value={period} onChange={setPeriod} />
-          <label htmlFor="statistics-store">店铺</label>
-          <select
-            id="statistics-store"
-            value={selectedStoreId}
-            onChange={(e) => setSelectedStoreId(e.target.value)}
-          >
-            <option value="">全部店铺</option>
-            {storeAccounts.map((account) => (
-              <option key={account.id} value={account.id}>
-                {account.name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="primary-button"
-            disabled={running}
-            onClick={() => void handleRun()}
-          >
-            运行统计
-          </button>
-        </div>
-      </section>
-
-      <section className="collection-items-section" aria-label="统计项">
-        <h2>统计项</h2>
-        <div className="collection-items">
-          {items.map((item) => (
-            <StatItemCard
-              key={item.id}
-              item={item}
-              binding={bindingByItem.get(item.id)}
-              categories={categories}
-              onSave={handleSave}
-            />
-          ))}
-        </div>
-        {metaLoaded && items.length === 0 && <p className="empty-hint">暂无统计项</p>}
-      </section>
-
-      <section className="card" aria-label="每店汇总">
-        <h2>每店汇总</h2>
-        {!latestLoaded ? (
-          <p className="empty-hint">加载中…</p>
-        ) : !hasAnyResult ? (
-          <p className="empty-hint">暂无统计结果，请先采集数据后运行统计</p>
-        ) : (
-          <>
-            <table className="data-table statistics-summary-table">
-              <thead>
-                <tr>
-                  <th>店铺</th>
-                  {summaryColumns.map((column) => (
-                    <th key={`${column.itemId}::${column.metricKey}`}>{column.header}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {visibleStores.map((store) => (
-                  <tr key={store.id}>
-                    <td>{store.name}</td>
-                    {summaryColumns.map((column) => (
-                      <td key={`${column.itemId}::${column.metricKey}`}>
-                        {summaryCell(column.itemId, column.metricKey, store.id)}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {visibleStores.length === 0 && <p className="empty-hint">暂无店铺</p>}
-          </>
-        )}
-      </section>
-
-      {itemsWithResult.map((item) => {
-        const run = latestByItem[item.id]
-        if (!run) return null
-
-        const details = run.details.filter((row) => {
-          if (!selectedStoreId) return true
-          if (!hasStoreId(row)) return true
-          return row.storeId === selectedStoreId
-        })
-        const keys = detailKeys(details)
-
-        const exceptions = run.exceptions.filter(
-          (ex) => !selectedStoreId || ex.storeId === selectedStoreId || ex.storeId === null,
-        )
-
-        return (
-          <section
-            className="card"
-            key={item.id}
-            aria-label={`${item.name}结果`}
-          >
-            <h2>{item.name}</h2>
-
-            {details.length > 0 && (
-              <div className="statistics-details">
-                <h3>明细</h3>
-                <table className="data-table statistics-details-table">
-                  <thead>
-                    <tr>
-                      {keys.map((key) => (
-                        <th key={key}>{DETAIL_HEADERS[key] ?? key}</th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {details.map((row, rowIndex) => (
-                      <tr key={rowIndex}>
-                        {keys.map((key) => (
-                          <td key={key}>
-                            {formatDetailCell(
-                              key,
-                              row[key] === undefined ? null : row[key],
-                            )}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+      {activeTab === 'ledger' ? (
+        <section className="card recon-placeholder" aria-label="总账">
+          <p role="status">总账功能暂未开放</p>
+        </section>
+      ) : (
+        <>
+          <section className="card recon-toolbar-card">
+            <div className="recon-toolbar">
+              <div className="recon-field">
+                <label htmlFor="statistics-period">账期</label>
+                <MonthPicker id="statistics-period" value={period} onChange={setPeriod} />
               </div>
-            )}
-
-            <div className="statistics-exceptions">
-              <h3>异常</h3>
-              {exceptions.length === 0 ? (
-                <p className="empty-hint">暂无异常</p>
-              ) : (
-                <ul className="exception-list">
-                  {exceptions.map((ex) => (
-                    <li key={ex.id} className="exception-row">
-                      <div className="exception-main">
-                        <span className="exception-message">{ex.message}</span>
-                        {ex.amountCents !== null && (
-                          <span className="exception-amount">{`¥${formatCents(ex.amountCents)}`}</span>
-                        )}
-                        <span className={exceptionStatusClass(ex)}>{exceptionStatus(ex)}</span>
-                        {ex.note !== '' && <span className="metric-note">{ex.note}</span>}
-                      </div>
-                      <div className="exception-actions">
-                        {DISPOSITION_ACTIONS.map((action) => {
-                          const isCurrent = ex.isOpen && ex.disposition === action.disposition
-                          return (
-                            <button
-                              key={action.disposition}
-                              type="button"
-                              className={isCurrent ? 'active' : undefined}
-                              disabled={!ex.isOpen || isCurrent}
-                              onClick={() =>
-                                void handleDisposition(item.id, ex.id, action.disposition)
-                              }
-                            >
-                              {action.label}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </li>
+              <div className="recon-field">
+                <label htmlFor="recon-account">采购支付宝</label>
+                <select
+                  id="recon-account"
+                  value={accountId}
+                  onChange={(e) => {
+                    setAccountId(e.target.value)
+                    setPage(1)
+                  }}
+                >
+                  <option value="">全部</option>
+                  {(result?.accounts ?? []).map((account) => (
+                    <option key={account.accountId} value={account.accountId}>
+                      {account.accountName}
+                    </option>
                   ))}
-                </ul>
-              )}
+                </select>
+              </div>
+              <div className="recon-field">
+                <label htmlFor="recon-store">店铺</label>
+                <select
+                  id="recon-store"
+                  value={storeName}
+                  onChange={(e) => {
+                    setStoreName(e.target.value)
+                    setPage(1)
+                  }}
+                >
+                  <option value="">全部</option>
+                  {storeOptions.map((store) => (
+                    <option key={store} value={store}>
+                      {store}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="recon-field">
+                <label htmlFor="recon-status">状态</label>
+                <select
+                  id="recon-status"
+                  value={status}
+                  onChange={(e) => {
+                    setStatus(e.target.value as ProcurementStatusFilter)
+                    setPage(1)
+                  }}
+                >
+                  {STATUS_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="recon-field recon-search-field">
+                <label htmlFor="recon-search">搜索</label>
+                <input
+                  id="recon-search"
+                  type="search"
+                  placeholder="订单号 / 店铺 / 商品"
+                  value={keyword}
+                  onChange={(e) => {
+                    setKeyword(e.target.value)
+                    setPage(1)
+                  }}
+                />
+              </div>
+              <button
+                type="button"
+                className="recon-refresh"
+                onClick={() => setRefreshKey((key) => key + 1)}
+              >
+                刷新
+              </button>
             </div>
           </section>
-        )
-      })}
+
+          {result && result.warnings.length > 0 && (
+            <section className="recon-warnings" role="status" aria-label="数据源提示">
+              <ul>
+                {result.warnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {loading && (
+            <section className="card recon-section">
+              <p className="empty-hint">加载中…</p>
+            </section>
+          )}
+
+          {!loading && error && (
+            <section className="card recon-section">
+              <p className="empty-hint">数据加载失败，请点击上方「重试」</p>
+            </section>
+          )}
+
+          {!loading && !error && result && !hasAlipayData && (
+            <section className="card recon-section">
+              <p className="empty-hint">暂无采购对账数据</p>
+            </section>
+          )}
+
+          {!loading && !error && result && hasAlipayData && view && (
+            <>
+              <section className="metric-grid" aria-label="对账指标">
+                <MetricCard
+                  label="支付宝付款合计"
+                  value={money(view.summary.alipayPaymentCents)}
+                  sub={`共 ${view.summary.alipayPaymentCount} 笔`}
+                />
+                <MetricCard
+                  label="支付宝退款合计"
+                  value={money(view.summary.alipayRefundCents)}
+                  sub={`共 ${view.summary.alipayRefundCount} 笔 · 未归属 ${money(view.summary.unallocatedRefundCents)}`}
+                />
+                <MetricCard
+                  label="支付宝净支出"
+                  value={money(view.summary.alipayNetCents)}
+                  sub="付款合计 − 退款合计"
+                />
+                <MetricCard
+                  label="1688订单实付"
+                  value={money(view.summary.alibabaPaidCents)}
+                  sub={`已付款 ${view.summary.alibabaPaidOrderCount} 单 · 与支付宝已归属付款差 ${signedMoney(view.summary.alibabaDiffCents)}`}
+                />
+                <MetricCard
+                  label="采购登记净额"
+                  value={money(view.summary.registeredNetCents)}
+                  sub={`已登记 ${view.summary.registeredOrderCount} 单 · 与支付宝净额差 ${signedMoney(view.summary.registeredNetDiffCents)}`}
+                />
+                <MetricCard
+                  label="异常订单"
+                  value={`${view.summary.abnormalOrderCount} 单`}
+                  sub={`少登记 ${view.summary.issueCounts.missing_registration} · 金额差异 ${
+                    view.summary.issueCounts.purchase_diff + view.summary.issueCounts.alibaba_diff
+                  } · 退款差异 ${view.summary.issueCounts.refund_diff} · 1688漏单 ${
+                    view.summary.issueCounts.alibaba_missing
+                  } · 未匹配支付宝 ${view.summary.issueCounts.alipay_payment_unmatched}`}
+                />
+              </section>
+
+              <section className="card recon-section" aria-label="店铺汇总">
+                <h3>店铺汇总</h3>
+                <div className="table-scroll">
+                  <table className="data-table recon-store-table" aria-label="店铺汇总">
+                    <thead>
+                      <tr>
+                        <th>店铺</th>
+                        <th>登记订单数</th>
+                        <th>支付宝实付</th>
+                        <th>支付宝退款</th>
+                        <th>支付宝净额</th>
+                        <th>登记采购</th>
+                        <th>登记退款</th>
+                        <th>登记净额</th>
+                        <th>净额差异</th>
+                        <th>异常订单</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {view.storeSummaries.map((store) => (
+                        <tr key={store.storeName}>
+                          <td>{store.storeName}</td>
+                          <td className="num">{store.registeredOrderCount}</td>
+                          <td className="num">{money(store.alipayPaidCents)}</td>
+                          <td className="num">{money(store.alipayRefundCents)}</td>
+                          <td className="num">{money(store.alipayNetCents)}</td>
+                          <td className="num">{money(store.registeredPurchaseCents)}</td>
+                          <td className="num">{money(store.registeredRefundCents)}</td>
+                          <td className="num">{money(store.registeredNetCents)}</td>
+                          <td className="num">{signedMoney(store.netDiffCents)}</td>
+                          <td className="num">
+                            {store.abnormalOrderCount}
+                            {store.multiStoreOrderCount > 0
+                              ? `（多店铺登记 ${store.multiStoreOrderCount}）`
+                              : ''}
+                          </td>
+                        </tr>
+                      ))}
+                      {!storeName && (
+                        <tr className="recon-unregistered-row">
+                          <td>未登记（无店铺归属）</td>
+                          <td className="num">{view.unregisteredSummary.missingOrderCount}</td>
+                          <td className="num">—</td>
+                          <td className="num">—</td>
+                          <td className="num">{money(view.unregisteredSummary.alipayNetCents)}</td>
+                          <td className="num">—</td>
+                          <td className="num">—</td>
+                          <td className="num">—</td>
+                          <td className="num">—</td>
+                          <td className="num">{view.unregisteredSummary.missingOrderCount}</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {view.storeSummaries.length === 0 && (
+                  <p className="empty-hint">暂无店铺登记数据</p>
+                )}
+              </section>
+
+              <section className="card recon-section" aria-label="订单对账明细">
+                <h3>订单对账明细</h3>
+                {pagedOrders.length === 0 ? (
+                  <p className="empty-hint">当前筛选条件下没有订单</p>
+                ) : (
+                  <div className="table-scroll">
+                    <table
+                      className="data-table recon-order-table"
+                      aria-label="订单对账明细"
+                    >
+                      <thead>
+                        <tr>
+                          <th>状态</th>
+                          <th>1688 订单号</th>
+                          <th>店铺</th>
+                          <th>付款时间</th>
+                          <th>1688 状态</th>
+                          <th>支付宝实付</th>
+                          <th>支付宝退款</th>
+                          <th>支付宝净额</th>
+                          <th>1688 实付</th>
+                          <th>登记采购</th>
+                          <th>登记退款</th>
+                          <th>登记净额</th>
+                          <th>净额差异</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pagedOrders.map((order) => {
+                          const expanded = expandedOrderNo === order.orderNo
+                          return (
+                            <FragmentRow
+                              key={order.orderNo}
+                              order={order}
+                              expanded={expanded}
+                              onToggle={() =>
+                                setExpandedOrderNo((current) =>
+                                  current === order.orderNo ? null : order.orderNo,
+                                )
+                              }
+                            />
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {view.orders.length > 0 && (
+                  <div className="recon-pagination">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setPage((current) => Math.max(1, current - 1))}
+                    >
+                      上一页
+                    </button>
+                    <span>{`第 ${safePage} / ${pageCount} 页`}</span>
+                    <button
+                      type="button"
+                      disabled={safePage >= pageCount}
+                      onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
+                    >
+                      下一页
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              <section className="card recon-section" aria-label="待确认采购登记">
+                <h3>待确认采购登记</h3>
+                {view.pendingRegistrations.length === 0 ? (
+                  <p className="empty-hint">暂无待确认采购登记</p>
+                ) : (
+                  <div className="table-scroll">
+                    <table className="data-table" aria-label="待确认采购登记">
+                      <thead>
+                        <tr>
+                          <th>店铺</th>
+                          <th>日期</th>
+                          <th>子订单编号</th>
+                          <th>原始采购单号</th>
+                          <th>原始采购金额</th>
+                          <th>原始退款金额</th>
+                          <th>原因</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {view.pendingRegistrations.map((row, index) => (
+                          <tr key={`${row.storeName}:${row.subOrderNo}:${index}`}>
+                            <td>{row.storeName || '—'}</td>
+                            <td>{row.date || '—'}</td>
+                            <td>{row.subOrderNo || '—'}</td>
+                            <td>{row.rawPurchaseNo || '—'}</td>
+                            <td>{row.rawPurchaseAmount ?? '—'}</td>
+                            <td>{row.rawRefundAmount ?? '—'}</td>
+                            <td>{PENDING_REASON_LABELS[row.reason]}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="card recon-section" aria-label="未匹配支付宝付款">
+                <h3>未匹配支付宝付款</h3>
+                {view.unmatchedPayments.length === 0 ? (
+                  <p className="empty-hint">无未匹配付款流水</p>
+                ) : (
+                  <div className="table-scroll">
+                    <table className="data-table" aria-label="未匹配支付宝付款">
+                      <thead>
+                        <tr>
+                          <th>账号</th>
+                          <th>时间</th>
+                          <th>流水号</th>
+                          <th>金额</th>
+                          <th>原因</th>
+                          <th>候选订单</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {view.unmatchedPayments.map((row) => (
+                          <UnmatchedPaymentRow key={row.flow.flowKey} row={row} />
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <section className="card recon-section" aria-label="未匹配退款/收入">
+                <h3>未匹配退款/收入</h3>
+                {view.unmatchedIncomes.length === 0 ? (
+                  <p className="empty-hint">无未匹配退款或其他收入</p>
+                ) : (
+                  <div className="table-scroll">
+                    <table className="data-table" aria-label="未匹配退款/收入">
+                      <thead>
+                        <tr>
+                          <th>账号</th>
+                          <th>时间</th>
+                          <th>流水号</th>
+                          <th>商户订单号</th>
+                          <th>金额</th>
+                          <th>说明</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {view.unmatchedIncomes.map((row) => (
+                          <tr key={row.flow.flowKey}>
+                            <td>{row.flow.accountName}</td>
+                            <td>{row.flow.occurredAt}</td>
+                            <td>{row.flow.flowNo ?? '—'}</td>
+                            <td>{row.flow.merchantOrderNo ?? '—'}</td>
+                            <td className="num">{money(row.flow.incomeCents)}</td>
+                            <td>{row.reasonText}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              <details className="card recon-section recon-transfers" open={transfersOpen}>
+                <summary
+                  onClick={(event) => {
+                    event.preventDefault()
+                    setTransfersOpen((open) => !open)
+                  }}
+                >
+                  {`不计入采购的流水（${view.transfers.length} 笔）`}
+                </summary>
+                {view.transfers.length === 0 ? (
+                  <p className="empty-hint">无往来转账流水</p>
+                ) : (
+                  <div className="table-scroll">
+                    <table className="data-table" aria-label="不计入采购的流水">
+                      <thead>
+                        <tr>
+                          <th>账号</th>
+                          <th>时间</th>
+                          <th>流水号</th>
+                          <th>金额</th>
+                          <th>说明</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {view.transfers.map((flow) => (
+                          <tr key={flow.flowKey}>
+                            <td>{flow.accountName}</td>
+                            <td>{flow.occurredAt}</td>
+                            <td>{flow.flowNo ?? '—'}</td>
+                            <td className="num">{money(flow.incomeCents || flow.expenseCents)}</td>
+                            <td>{alipayFlowDescription(flow)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </details>
+            </>
+          )}
+        </>
+      )}
     </section>
+  )
+}
+
+function FragmentRow(props: {
+  order: OrderReconciliationRow
+  expanded: boolean
+  onToggle: () => void
+}): JSX.Element {
+  const { order, expanded, onToggle } = props
+  return (
+    <>
+      <tr className="recon-order-row">
+        <td>
+          <div className="recon-status-cell">
+            <span className={statusClass(order)}>{orderStatusLabel(order)}</span>
+            {order.issues.map((issue) => (
+              <span
+                key={issue.code}
+                className="badge badge-warn"
+                title={issue.message}
+              >
+                {ISSUE_LABELS[issue.code] ?? issue.code}
+              </span>
+            ))}
+          </div>
+        </td>
+        <td className="mono">{order.orderNo}</td>
+        <td>{order.stores.length > 0 ? order.stores.join('、') : '—'}</td>
+        <td>{order.paidTime ?? '—'}</td>
+        <td>{order.alibabaStatus ?? '—'}</td>
+        <td className="num">{money(order.alipayPaidCents)}</td>
+        <td className="num">{money(order.alipayRefundCents)}</td>
+        <td className="num">{money(order.alipayNetCents)}</td>
+        <td className="num">
+          {order.alibabaAmountCents === null ? '—' : money(order.alibabaAmountCents)}
+        </td>
+        <td className="num">{money(order.registeredPurchaseCents)}</td>
+        <td className="num">{money(order.registeredRefundCents)}</td>
+        <td className="num">{money(order.registeredNetCents)}</td>
+        <td className="num">{signedMoney(order.netDiffCents)}</td>
+        <td>
+          <button
+            type="button"
+            className="link-button"
+            aria-expanded={expanded}
+            aria-label={`展开订单 ${order.orderNo}`}
+            onClick={onToggle}
+          >
+            {expanded ? '收起' : '展开'}
+          </button>
+        </td>
+      </tr>
+      {expanded && (
+        <tr className="recon-expanded-row">
+          <td colSpan={14}>
+            <OrderDetail order={order} />
+          </td>
+        </tr>
+      )}
+    </>
   )
 }

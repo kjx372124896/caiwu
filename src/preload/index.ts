@@ -97,7 +97,9 @@ const api: WorkbenchApi = {
     bindings: () => invoke(CHANNELS.statistics.bindings),
     saveBinding: (itemId, input) => invoke(CHANNELS.statistics.saveBinding, itemId, input),
     run: (input) => invoke(CHANNELS.statistics.run, input),
-    latest: (itemId, period) => invoke(CHANNELS.statistics.latest, itemId, period)
+    latest: (itemId, period) => invoke(CHANNELS.statistics.latest, itemId, period),
+    procurementReconciliation: (period) =>
+      invoke(CHANNELS.statistics.procurementReconciliation, period)
   },
   exceptions: {
     setDisposition: (id, input) => invoke(CHANNELS.exceptions.setDisposition, id, input)

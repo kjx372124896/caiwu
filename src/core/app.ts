@@ -70,6 +70,7 @@ import {
   type LatestStatRun,
 } from './statistics/runner'
 import type { StatItemInfo } from './statistics/types'
+import type { ProcurementReconciliationResult } from './statistics/procurementReconciliation'
 
 const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 
@@ -176,6 +177,7 @@ export interface WorkbenchApp {
     ): StatBinding
     run(input: { period: string }): Promise<{ runIds: Record<string, string> }>
     latest(itemId: string, period: string): LatestStatRun | null
+    procurementReconciliation(period: string): Promise<ProcurementReconciliationResult>
   }
   exceptions: {
     setDisposition(
@@ -610,6 +612,8 @@ export function createWorkbenchApp(options: {
       saveBinding: saveStatBinding,
       run: runStatistics,
       latest: (itemId, period) => getLatestStatRun(db, itemId, period),
+      procurementReconciliation: (period) =>
+        getServerClient().procurementReconciliation(period),
     },
     exceptions: {
       setDisposition: (id, input) => setExceptionDisposition(db, id, input, now),

@@ -181,6 +181,9 @@ export function registerIpc(
   handle(CHANNELS.statistics.latest, (itemId: string, period: string) =>
     app.statistics.latest(itemId, period)
   )
+  handle(CHANNELS.statistics.procurementReconciliation, (period: string) =>
+    app.statistics.procurementReconciliation(period)
+  )
 
   handle(
     CHANNELS.exceptions.setDisposition,

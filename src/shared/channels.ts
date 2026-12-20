@@ -84,7 +84,8 @@ export const CHANNELS = {
     bindings: 'wb:statistics:bindings',
     saveBinding: 'wb:statistics:saveBinding',
     run: 'wb:statistics:run',
-    latest: 'wb:statistics:latest'
+    latest: 'wb:statistics:latest',
+    procurementReconciliation: 'wb:statistics:procurementReconciliation'
   },
   exceptions: {
     setDisposition: 'wb:exceptions:setDisposition'

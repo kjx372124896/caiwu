@@ -75,6 +75,56 @@ function stubWorkbench(): WorkbenchApi {
       saveBinding: vi.fn(),
       run: vi.fn(),
       latest: vi.fn(),
+      procurementReconciliation: vi.fn().mockResolvedValue({
+        period: '2026-11',
+        sources: {
+          procurementAlipay: { tableFound: false, rowCount: 0, missingColumns: [] },
+          alibabaOrders: { tableFound: false, rowCount: 0, missingColumns: [] },
+          purchaseRegistration: { tableFound: false, rowCount: 0, missingColumns: [] },
+        },
+        warnings: ['缺少数据表：采购支付宝账单'],
+        accounts: [],
+        summary: {
+          alipayPaymentCount: 0,
+          alipayPaymentCents: 0,
+          alipayRefundCount: 0,
+          alipayRefundCents: 0,
+          alipayNetCents: 0,
+          allocatedPaymentCents: 0,
+          unallocatedPaymentCents: 0,
+          allocatedRefundCents: 0,
+          unallocatedRefundCents: 0,
+          alibabaOrderCount: 0,
+          alibabaPaidOrderCount: 0,
+          alibabaPaidCents: 0,
+          alibabaDiffCents: 0,
+          registeredNetCents: 0,
+          registeredOrderCount: 0,
+          registeredNetDiffCents: 0,
+          abnormalOrderCount: 0,
+          issueCounts: {
+            missing_registration: 0,
+            purchase_diff: 0,
+            refund_diff: 0,
+            alibaba_missing: 0,
+            alibaba_diff: 0,
+            alipay_payment_unmatched: 0,
+            registration_pending: 0,
+            multi_account_payment: 0,
+            multi_store_registration: 0,
+          },
+          pendingRegistrationCount: 0,
+          pendingRegistrationPurchaseCents: 0,
+          pendingRegistrationRefundCents: 0,
+        },
+        orders: [],
+        storeSummaries: [],
+        unregisteredSummary: { missingOrderCount: 0, alipayNetCents: 0 },
+        pendingRegistrations: [],
+        unmatchedPayments: [],
+        unmatchedIncomes: [],
+        transfers: [],
+      }),
     },
     exceptions: {
       setDisposition: vi.fn().mockResolvedValue(undefined),
@@ -132,9 +182,7 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: '财务统计' }))
     expect(screen.getByRole('heading', { name: '财务统计' })).toBeInTheDocument()
-    expect(
-      await screen.findByText('暂无统计结果，请先采集数据后运行统计'),
-    ).toBeInTheDocument()
+    expect(await screen.findByText('暂无采购对账数据')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '账号管理' }))
     expect(await screen.findByRole('heading', { name: '账号列表' })).toBeInTheDocument()

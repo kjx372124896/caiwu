@@ -6,6 +6,7 @@ import type {
 } from '../core/data/datasets'
 import type { BillAccountMapping } from '../core/imports/accountMappings'
 import type { StatResult } from '../core/statistics/types'
+import type { ProcurementReconciliationResult } from '../core/statistics/procurementReconciliation'
 
 export interface AuthUser {
   id: string
@@ -73,4 +74,5 @@ export interface ServerApiClient {
     params: Record<string, unknown>
     stores: { id: string; name: string }[]
   }): Promise<StatResult>
+  procurementReconciliation(period: string): Promise<ProcurementReconciliationResult>
 }

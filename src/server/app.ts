@@ -11,6 +11,7 @@ import type { CollectionItem } from '../core/collection/types'
 import { BUILTIN_STAT_ITEMS } from '../core/statistics/items/index'
 import { createAuthService, type AuthUser } from './auth/auth'
 import { computeStatisticItem } from './statistics/compute'
+import { loadProcurementReconciliation } from './statistics/procurementReconciliation'
 import {
   getRawFileDownload,
   hasAccountData,
@@ -318,6 +319,18 @@ export function createServer(opts: CreateServerOptions): FastifyInstance {
   app.post('/api/data/listRawFiles', { preHandler: guard }, async (request) => {
     const body = (request.body ?? {}) as { period?: string; source?: string }
     return { result: await listServerRawFiles(opts.db, body) }
+  })
+
+  app.post('/api/statistics/procurement-reconciliation', { preHandler: guard }, async (request) => {
+    const body = request.body as { period?: unknown } | undefined
+    if (typeof body?.period !== 'string') {
+      throw new HttpError(400, 'BAD_REQUEST', '缺少账期')
+    }
+    try {
+      return { result: await loadProcurementReconciliation(opts.db, body.period) }
+    } catch (err) {
+      throw toServiceHttpError(err)
+    }
   })
 
   app.post('/api/statistics/compute', { preHandler: guard }, async (request) => {
