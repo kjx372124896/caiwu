@@ -3,7 +3,7 @@ import { Client, Pool } from 'pg'
 import { createPgDb, createPgPool, ensureSchema, quoteIdent, type PgDb } from './pgDb'
 import { runMigrations } from './migrations'
 
-const DEFAULT_TEST_URL = 'postgres://workbench:workbench@localhost:5433/workbench_test'
+import { testDatabaseUrl } from '../config'
 
 function databaseUrlFromMaintenance(url: URL, database: string): string {
   const copy = new URL(url.toString())
@@ -16,7 +16,7 @@ export async function createTestPgDb(): Promise<{
   schema: string
   cleanup(): Promise<void>
 }> {
-  const url = new URL(process.env.WB_TEST_DATABASE_URL ?? DEFAULT_TEST_URL)
+  const url = new URL(testDatabaseUrl())
   const dbName = decodeURIComponent(url.pathname.replace(/^\//, '')) || 'workbench_test'
   const maintenanceUrl = databaseUrlFromMaintenance(url, 'postgres')
 

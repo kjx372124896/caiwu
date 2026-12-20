@@ -23,7 +23,7 @@
 - **Node.js 24**（桌面端使用内置 `node:sqlite`，服务端使用 `tsx` 直接运行 TypeScript）。
 - **Docker（开发/测试用 PostgreSQL 16）**：`docker-compose.yml` 启动 PostgreSQL 16，容器内端口 5432 映射到宿主机 **5433**
   （避免与本机 PostgreSQL 17 服务占用 5432 冲突）；测试库默认地址为
-  `postgres://workbench:workbench@localhost:5433/workbench_test`，可用环境变量 `WB_TEST_DATABASE_URL` 覆盖。
+  `postgres://workbench:workbench@localhost:5433/workbench_test`，可在 `.env` 中用 `WB_TEST_DATABASE_URL` 覆盖。
 - **EGO lite**：需先启动并完成初始化，且 `ego-browser` 命令在 PATH 中可用。
   新增账号和“打开环境”通过安装目录中的 `ego.exe` 打开现有 User Data 下的指定 profile；同一 User Data 由现有 EGO 进程接管，
   不为账号创建新的 User Data 根目录。新增时等待浏览器写入 `Preferences` 并将 profile 登记到 `Local State`（20 秒超时）；
@@ -47,10 +47,14 @@
 
 ```bash
 npm install
-npm run db:up     # 启动开发/测试用 PostgreSQL 16（宿主机端口 5433）
+cp .env.example .env   # 首次使用：复制环境变量模板并按需修改
+npm run db:up          # 启动开发/测试用 PostgreSQL 16（宿主机端口 5433）
 npm run server:dev
-npm run dev       # 另开终端启动桌面端
+npm run dev            # 另开终端启动桌面端
 ```
+
+服务端、用户管理 CLI 和测试都会自动读取项目根目录的 `.env`（`src/server/config.ts` 统一加载并校验）；
+`.env` 已加入 `.gitignore`，请勿提交。已设置的系统环境变量优先于 `.env` 中的同名变量。
 
 `npm run dev` 由 electron-vite 以 `--watch` 模式启动主进程、预加载脚本和渲染进程并打开窗口（标题“淘宝对账工作台”）。
 修改主进程代码后会自动重新构建并重启 Electron，修改预加载脚本后会重新加载页面，避免新页面调用旧后端。
@@ -108,19 +112,22 @@ PostgreSQL 中所有**表名和字段名都使用中文**并用双引号引用�
 
 ### 环境变量
 
+所有配置变量统一放在项目根目录的 `.env` 文件中（模板见 `.env.example`，`.env` 不提交到版本库）。
+服务端、`server:user` CLI 与测试启动时自动加载；系统环境变量优先于 `.env`。
+
 | 变量 | 说明 |
 | --- | --- |
 | `WB_SERVER_HOST` | 监听地址，默认 `0.0.0.0` |
 | `WB_SERVER_PORT` | 监听端口，默认 `4321` |
 | `WB_DATABASE_URL` | PostgreSQL 连接串，例如 `postgres://workbench:workbench@localhost:5433/workbench` |
 | `WB_DATA_DIR` | 服务端数据目录（原始文件、迁移脚本运行期目录），默认当前目录下的 `./data`；原始文件存放在其下 `raw/` |
-| `WB_ADMIN_USERNAME` / `WB_ADMIN_PASSWORD` | 首次启动且 `用户` 表为空时自动创建的管理员账号；也可改用 `server:user` 预先创建 |
+| `WB_ADMIN_USERNAME` / `WB_ADMIN_PASSWORD` | 首次启动且 `用户` 表为空时自动创建的管理员账号；留空则改用 `server:user` 预先创建 |
 | `WB_SESSION_TTL_DAYS` | 登录会话有效天数，默认 `7` |
+| `WB_TEST_DATABASE_URL` | 测试数据库连接串，默认 `postgres://workbench:workbench@localhost:5433/workbench_test` |
 
-首次启动（或需要新增/维护用户时）：
+首次启动（或需要新增/维护用户时，先准备好 `.env`）：
 
 ```powershell
-$env:WB_DATABASE_URL="postgres://workbench:workbench@localhost:5433/workbench"
 npm run server:user -- create --username admin --password "请改成强密码" --display-name "管理员"
 npm run server:user -- reset-password --username admin --password "新密码"
 npm run server:user -- disable --username someone
@@ -128,11 +135,9 @@ npm run server:user -- enable --username someone
 npm run server:user -- rename --username admin --new-name "新显示名"
 ```
 
-启动服务端（开发/小规模内网可直接使用）：
+启动服务端（开发/小规模内网可直接使用；生产环境在 `.env` 中把 `WB_DATA_DIR` 等改成本机持久化路径）：
 
 ```powershell
-$env:WB_DATABASE_URL="postgres://workbench:workbench@localhost:5433/workbench"
-$env:WB_DATA_DIR="D:\wb-server-data"
 npm run server:start
 ```
 

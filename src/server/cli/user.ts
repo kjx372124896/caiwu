@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { hashPassword } from '../auth/password'
+import { loadEnvFile, requireDatabaseUrl } from '../config'
 import { runMigrations } from '../db/migrations'
 import { createPgDb, createPgPool, ensureSchema } from '../db/pgDb'
+
+loadEnvFile()
 
 function flag(args: string[], name: string): string | undefined {
   const index = args.indexOf(name)
@@ -22,8 +25,7 @@ async function main(): Promise<void> {
       '用法：npm run server:user -- <create|disable|enable|reset-password|rename> --username <用户名> [--password <密码>] [--display-name <显示名称>] [--new-name <新显示名称>]',
     )
   }
-  const databaseUrl = process.env.WB_DATABASE_URL
-  if (!databaseUrl) throw new Error('缺少环境变量 WB_DATABASE_URL')
+  const databaseUrl = requireDatabaseUrl()
   await ensureSchema(databaseUrl, '工作台')
   const pool = createPgPool(databaseUrl)
   const db = createPgDb(pool)
