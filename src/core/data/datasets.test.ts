@@ -1,434 +1,417 @@
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { writeCollectionRows } from '../collection/tables'
-import { type Db, migrate, openDatabase } from '../db/database'
-import {
-  getRawFilePath,
-  listCollectionDatasets,
-  listRawFiles,
-  queryDataset,
-  type DatasetDef,
-} from './datasets'
+import { type Db } from '../db/database'
+import { createTestDb } from '../db/testDb'
+import { ALIPAY_BILL_HEADERS } from '../imports/alipayBill'
+import { BUILTIN_MANUAL_DATASETS } from '../imports/manualDatasets'
+import { listDatasets, queryDataset } from './datasets'
+import { writeCollectionRows } from './tables'
 
-const T0 = '2026-01-01T00:00:00.000Z'
-const NOW = '2026-12-18T10:00:00.000Z'
+const NOW = '2026-12-19T00:00:00.000Z'
+
+let ctx: { db: Db; close: () => void }
+
+beforeEach(() => {
+  ctx = createTestDb()
+})
+
+afterEach(() => {
+  ctx.close()
+})
 
 interface RawSeed {
   id: string
-  ownerId?: string
   source?: string
   period?: string
+  ownerId?: string
+  ownerName?: string
   isCurrent?: boolean
   importedAt?: string
-  path?: string
-  sha256?: string
-  batchId?: string
-  parseStatus?: string
 }
 
-function seedRawFile(db: Db, seed: RawSeed): void {
-  db.prepare(
-    `INSERT INTO raw_files
-       (id, path, sha256, source, period, owner_type, owner_id, batch_id, is_current, parse_status, imported_at)
-     VALUES (?, ?, ?, ?, ?, 'account', ?, ?, ?, ?, ?)`,
-  ).run(
-    seed.id,
-    seed.path ?? `C:/raw/${seed.id}.json`,
-    seed.sha256 ?? `sha-${seed.id}`,
-    seed.source ?? 'jst-orders',
-    seed.period ?? '2026-11',
-    seed.ownerId ?? 'acc-1',
-    seed.batchId ?? `batch-${seed.id}`,
-    seed.isCurrent === false ? 0 : 1,
-    seed.parseStatus ?? 'done',
-    seed.importedAt ?? '2026-11-01T00:00:00.000Z',
-  )
+function seedRawFile(seed: RawSeed): string {
+  ctx.db
+    .prepare(
+      `INSERT INTO "原始文件"
+         ("编号","存储路径","原始文件名","哈希","来源","账期","所属类型","所属编号","所属名称",
+          "版本批次编号","是否当前","解析状态","采集时间")
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    )
+    .run(
+      seed.id,
+      `raw/${seed.id}.json`,
+      `${seed.id}.json`,
+      `sha-${seed.id}`,
+      seed.source ?? 'jst-orders',
+      seed.period ?? '2026-11',
+      'account',
+      seed.ownerId ?? 'acc-1',
+      seed.ownerName ?? '二组',
+      `batch-${seed.id}`,
+      seed.isCurrent === false ? 0 : 1,
+      'done',
+      seed.importedAt ?? '2026-11-01T00:00:00.000Z',
+    )
+  return seed.id
 }
 
-function seedAccount(db: Db, id: string, name: string): void {
-  db.prepare(
-    `INSERT INTO accounts (id, category_id, name, profile_dir_name, login_status, note, created_at, updated_at)
-     VALUES (?, 'cat-1', ?, ?, 'ready', '', ?, ?)`,
-  ).run(id, name, `profile-${id}`, T0, T0)
-}
-
-function seedCategory(db: Db): void {
-  db.prepare(
-    `INSERT INTO account_categories (id, name, profile_prefix, sort_order, created_at, updated_at)
-     VALUES ('cat-1', '店铺', 'shop', 0, ?, ?)`,
-  ).run(T0, T0)
-}
-
-function writeRows(
-  db: Db,
-  input: {
-    rawFileId: string
-    period: string
-    rows: Record<string, unknown>[]
-    itemId?: string
-    tableName?: string
-    title?: string
-  },
-): DatasetDef {
-  writeCollectionRows(db, {
+function writeRows(input: {
+  rawFileId: string
+  period?: string
+  rows: Record<string, unknown>[]
+  itemId?: string
+  tableName?: string
+  title?: string
+}) {
+  return writeCollectionRows(ctx.db, {
     itemId: input.itemId ?? 'jst-orders',
-    tableName: input.tableName ?? 'jst_orders_data',
+    tableName: input.tableName ?? '聚水潭订单明细',
     title: input.title ?? '聚水潭订单明细',
     rawFileId: input.rawFileId,
     accountId: 'acc-1',
-    period: input.period,
+    period: input.period ?? '2026-11',
     rows: input.rows,
     now: NOW,
   })
-  return listCollectionDatasets(db).find((def) => def.id === (input.itemId ?? 'jst-orders'))!
 }
 
-describe('listCollectionDatasets', () => {
-  let db: Db
+function manualColumns() {
+  return ['账号名称', ...ALIPAY_BILL_HEADERS].map((column) => ({
+    key: column,
+    label: column,
+    kind: 'text' as const,
+  }))
+}
 
-  beforeEach(() => {
-    db = openDatabase(':memory:')
-    migrate(db)
+function seedJstOrders(): void {
+  seedRawFile({ id: 'rf-old', isCurrent: false, importedAt: '2026-11-01T10:00:00.000Z' })
+  writeRows({
+    rawFileId: 'rf-old',
+    rows: [{ 内部订单号: 999, 店铺名称: 'OLD店', 卖家实收: 1, SKU: 'OLD' }],
   })
-
-  afterEach(() => {
-    db.close()
+  seedRawFile({ id: 'rf-cur', importedAt: '2026-11-02T10:00:00.000Z' })
+  writeRows({
+    rawFileId: 'rf-cur',
+    rows: [
+      { 内部订单号: 2450750, 店铺名称: '联调店', 卖家实收: 12.5, SKU: 'A1' },
+      { 内部订单号: 2450751, 店铺名称: '测试店', 卖家实收: 30, SKU: 'abc' },
+      { 内部订单号: 2450752, 店铺名称: 'ABC店', 卖家实收: 5, SKU: 'X9' },
+    ],
   })
-
-  it('returns no datasets before anything is collected', () => {
-    expect(listCollectionDatasets(db)).toEqual([])
+  seedRawFile({ id: 'rf-oct', period: '2026-10', importedAt: '2026-10-02T10:00:00.000Z' })
+  writeRows({
+    rawFileId: 'rf-oct',
+    period: '2026-10',
+    rows: [{ 内部订单号: 888, 店铺名称: '十月店', 卖家实收: 8, SKU: 'OCT' }],
   })
+}
 
-  it('derives dataset definitions from collection_item_tables metadata', () => {
-    seedRawFile(db, { id: 'rf-1' })
-    writeRows(db, {
-      rawFileId: 'rf-1',
-      period: '2026-11',
-      rows: [{ 内部订单号: 1, 店铺: '店' }],
-    })
-    writeCollectionRows(db, {
-      itemId: 'other',
-      tableName: 'other_data',
-      title: '其他数据',
-      rawFileId: 'rf-1',
-      accountId: 'acc-1',
-      period: '2026-11',
-      rows: [{ x: 1 }],
-      now: NOW,
-    })
-
-    expect(listCollectionDatasets(db)).toEqual([
+describe('listDatasets', () => {
+  it('presets manual import datasets before any table exists', () => {
+    expect(listDatasets(ctx.db)).toEqual([
       {
-        id: 'jst-orders',
-        title: '聚水潭订单明细',
-        itemId: 'jst-orders',
-        table: 'jst_orders_data',
-        columns: [
-          { key: '内部订单号', label: '内部订单号', kind: 'text' },
-          { key: '店铺', label: '店铺', kind: 'text' },
-        ],
+        id: 'store-alipay-bill',
+        title: '店铺支付宝账单',
+        itemId: 'store-alipay-bill',
+        table: '店铺支付宝账单',
+        columns: manualColumns(),
+        manualImport: true,
+        description: BUILTIN_MANUAL_DATASETS[0].description,
       },
       {
-        id: 'other',
-        title: '其他数据',
-        itemId: 'other',
-        table: 'other_data',
-        columns: [{ key: 'x', label: 'x', kind: 'text' }],
+        id: 'procurement-alipay-bill',
+        title: '采购支付宝账单',
+        itemId: 'procurement-alipay-bill',
+        table: '采购支付宝账单',
+        columns: manualColumns(),
+        manualImport: true,
+        description: BUILTIN_MANUAL_DATASETS[1].description,
       },
     ])
+  })
+
+  it('lists collection tables from 采集数据表 with original headers and appends manual datasets', () => {
+    seedRawFile({ id: 'rf-1' })
+    writeRows({
+      rawFileId: 'rf-1',
+      rows: [{ 内部订单号: 2450750, 店铺名称: '联调店', 卖家实收: 12.5, SKU: 'A1' }],
+    })
+
+    const datasets = listDatasets(ctx.db)
+    expect(datasets.map((dataset) => dataset.id)).toEqual([
+      'jst-orders',
+      'store-alipay-bill',
+      'procurement-alipay-bill',
+    ])
+    expect(datasets[0]).toEqual({
+      id: 'jst-orders',
+      title: '聚水潭订单明细',
+      itemId: 'jst-orders',
+      table: '聚水潭订单明细',
+      manualImport: false,
+      columns: [
+        { key: '内部订单号', label: '内部订单号', kind: 'text' },
+        { key: '店铺名称', label: '店铺名称', kind: 'text' },
+        { key: '卖家实收', label: '卖家实收', kind: 'text' },
+        { key: 'SKU', label: 'SKU', kind: 'text' },
+      ],
+    })
+    expect(datasets.slice(1).map((dataset) => [dataset.title, dataset.manualImport])).toEqual([
+      ['店铺支付宝账单', true],
+      ['采购支付宝账单', true],
+    ])
+    expect(datasets[1].table).toBe('店铺支付宝账单')
+    expect(datasets[1].columns).toEqual(manualColumns())
+  })
+
+  it('does not duplicate manual datasets once their tables exist and keeps descriptions', () => {
+    seedRawFile({ id: 'rf-1', source: 'store-alipay-bill' })
+    writeRows({
+      rawFileId: 'rf-1',
+      itemId: 'store-alipay-bill',
+      tableName: '店铺支付宝账单',
+      title: '店铺支付宝账单',
+      rows: [{ 账号名称: '店铺A', 账务流水号: 'T1' }],
+    })
+
+    const datasets = listDatasets(ctx.db)
+    expect(datasets.map((dataset) => dataset.id)).toEqual([
+      'store-alipay-bill',
+      'procurement-alipay-bill',
+    ])
+    expect(datasets[0]).toEqual({
+      id: 'store-alipay-bill',
+      title: '店铺支付宝账单',
+      itemId: 'store-alipay-bill',
+      table: '店铺支付宝账单',
+      manualImport: true,
+      description: BUILTIN_MANUAL_DATASETS[0].description,
+      columns: [
+        { key: '账号名称', label: '账号名称', kind: 'text' },
+        { key: '账务流水号', label: '账务流水号', kind: 'text' },
+      ],
+    })
   })
 })
 
 describe('queryDataset', () => {
-  let db: Db
-  let def: DatasetDef
+  it('returns current rows ordered by 行序号 desc with original header keys and text values', () => {
+    seedJstOrders()
 
-  beforeEach(() => {
-    db = openDatabase(':memory:')
-    migrate(db)
-    seedRawFile(db, { id: 'rf-cur', isCurrent: true, importedAt: '2026-11-02T10:00:00.000Z' })
-    seedRawFile(db, { id: 'rf-old', isCurrent: false, importedAt: '2026-11-01T10:00:00.000Z' })
-    writeRows(db, {
-      rawFileId: 'rf-old',
-      period: '2026-11',
-      rows: [{ 店铺: '联调店', 订单号: 'A0', 金额: 999 }],
-    })
-    def = writeRows(db, {
-      rawFileId: 'rf-cur',
-      period: '2026-11',
-      rows: [
-        { 店铺: '联调店', 订单号: 'A1', 金额: 10000, 备注: null },
-        { 店铺: '测试店', 订单号: 'A2', 金额: 2550, 备注: '取消' },
-      ],
-    })
-  })
-
-  afterEach(() => {
-    db.close()
-  })
-
-  it('returns only rows linked to current raw files, echoes columns and reports total', () => {
-    const result = queryDataset(db, def)
-
-    expect(result.columns).toEqual(def.columns)
-    expect(result.total).toBe(2)
-    expect(result.rows).toEqual([
-      { 店铺: '测试店', 订单号: 'A2', 金额: 2550, 备注: '取消' },
-      { 店铺: '联调店', 订单号: 'A1', 金额: 10000, 备注: null },
+    const all = queryDataset(ctx.db, { datasetId: 'jst-orders', period: '2026-11' })
+    expect(all.total).toBe(3)
+    expect(all.columns.map((column) => column.key)).toEqual([
+      '内部订单号',
+      '店铺名称',
+      '卖家实收',
+      'SKU',
     ])
-    expect(Object.keys(result.rows[0])).toEqual(['店铺', '订单号', '金额', '备注'])
+    expect(all.columns.every((column) => column.label === column.key && column.kind === 'text')).toBe(
+      true,
+    )
+    expect(all.rows).toHaveLength(3)
+    expect(all.rows[0]).toEqual({
+      内部订单号: '2450752',
+      店铺名称: 'ABC店',
+      卖家实收: '5',
+      SKU: 'X9',
+    })
+    expect(Object.keys(all.rows[0])).toEqual(['内部订单号', '店铺名称', '卖家实收', 'SKU'])
+    expect(all.rows[1].内部订单号).toBe('2450751')
+    expect(all.rows[2].内部订单号).toBe('2450750')
+    expect(all.rows.every((row) => !String(row.店铺名称).includes('OLD'))).toBe(true)
+
+    // Without period, rows from every period are returned (still current-only).
+    const everyPeriod = queryDataset(ctx.db, { datasetId: 'jst-orders' })
+    expect(everyPeriod.total).toBe(4)
+    expect(everyPeriod.rows[0].内部订单号).toBe('888')
   })
 
-  it('filters by period and returns every period when omitted', () => {
-    seedRawFile(db, { id: 'rf-oct', period: '2026-10', importedAt: '2026-10-02T10:00:00.000Z' })
-    writeRows(db, {
-      rawFileId: 'rf-oct',
-      period: '2026-10',
-      rows: [{ 店铺: '测试店', 订单号: 'B1', 金额: 500 }],
-    })
+  it('filters by period, keyword across multiple columns and original header filters', () => {
+    seedJstOrders()
 
-    expect(queryDataset(db, def).total).toBe(3)
-
-    const nov = queryDataset(db, def, { period: '2026-11' })
-    expect(nov.total).toBe(2)
-    expect(nov.rows.map((r) => r.订单号)).toEqual(['A2', 'A1'])
-
-    const oct = queryDataset(db, def, { period: '2026-10' })
+    const oct = queryDataset(ctx.db, { datasetId: 'jst-orders', period: '2026-10' })
     expect(oct.total).toBe(1)
-    expect(oct.rows[0]).toEqual({ 店铺: '测试店', 订单号: 'B1', 金额: 500, 备注: null })
+    expect(oct.rows[0].内部订单号).toBe('888')
 
-    expect(queryDataset(db, def, { period: '2026-09' })).toEqual({
-      columns: def.columns,
+    const keyword = queryDataset(ctx.db, {
+      datasetId: 'jst-orders',
+      period: '2026-11',
+      keyword: 'abc',
+    })
+    expect(keyword.total).toBe(2)
+    expect(keyword.rows.map((row) => row.内部订单号).sort()).toEqual(['2450751', '2450752'])
+
+    const numericKeyword = queryDataset(ctx.db, { datasetId: 'jst-orders', keyword: '888' })
+    expect(numericKeyword.total).toBe(1)
+    expect(numericKeyword.rows[0].内部订单号).toBe('888')
+
+    const emptyKeyword = queryDataset(ctx.db, {
+      datasetId: 'jst-orders',
+      period: '2026-11',
+      keyword: '',
+    })
+    expect(emptyKeyword.total).toBe(3)
+
+    const filtered = queryDataset(ctx.db, {
+      datasetId: 'jst-orders',
+      period: '2026-11',
+      filters: { 店铺名称: '联调店' },
+    })
+    expect(filtered.total).toBe(1)
+    expect(filtered.rows[0].内部订单号).toBe('2450750')
+
+    // Filters address mapped physical columns (SKU -> 列1) by their original headers.
+    const mappedFilter = queryDataset(ctx.db, {
+      datasetId: 'jst-orders',
+      period: '2026-11',
+      filters: { SKU: 'X9' },
+    })
+    expect(mappedFilter.total).toBe(1)
+    expect(mappedFilter.rows[0].内部订单号).toBe('2450752')
+
+    const emptyFilter = queryDataset(ctx.db, {
+      datasetId: 'jst-orders',
+      period: '2026-11',
+      filters: { 店铺名称: '' },
+    })
+    expect(emptyFilter.total).toBe(3)
+
+    const injected = queryDataset(ctx.db, {
+      datasetId: 'jst-orders',
+      filters: { 店铺名称: "%' OR '1'='1" },
+    })
+    expect(injected.rows).toEqual([])
+    expect(injected.total).toBe(0)
+
+    const oldOnly = queryDataset(ctx.db, { datasetId: 'jst-orders', keyword: 'OLD' })
+    expect(oldOnly.total).toBe(0)
+  })
+
+  it('defaults to 100 rows per page, caps limit at 500 and applies offset', () => {
+    seedRawFile({ id: 'rf-bulk' })
+    const rows: Record<string, unknown>[] = []
+    for (let i = 1; i <= 520; i++) {
+      rows.push({
+        内部订单号: `B${String(i).padStart(3, '0')}`,
+        店铺名称: '测试店',
+        卖家实收: i,
+        SKU: 'X',
+      })
+    }
+    writeRows({ rawFileId: 'rf-bulk', rows })
+
+    const defaults = queryDataset(ctx.db, { datasetId: 'jst-orders' })
+    expect(defaults.total).toBe(520)
+    expect(defaults.rows).toHaveLength(100)
+    expect(defaults.rows[0].内部订单号).toBe('B520')
+    expect(defaults.rows[99].内部订单号).toBe('B421')
+
+    const capped = queryDataset(ctx.db, { datasetId: 'jst-orders', limit: 10_000 })
+    expect(capped.total).toBe(520)
+    expect(capped.rows).toHaveLength(500)
+
+    const offset = queryDataset(ctx.db, { datasetId: 'jst-orders', limit: 10, offset: 5 })
+    expect(offset.total).toBe(520)
+    expect(offset.rows[0].内部订单号).toBe('B515')
+    expect(offset.rows[9].内部订单号).toBe('B506')
+
+    const beyond = queryDataset(ctx.db, { datasetId: 'jst-orders', limit: 10, offset: 1000 })
+    expect(beyond.rows).toEqual([])
+    expect(beyond.total).toBe(520)
+
+    const filtered = queryDataset(ctx.db, {
+      datasetId: 'jst-orders',
+      keyword: 'B520',
+      limit: 5,
+    })
+    expect(filtered.total).toBe(1)
+    expect(filtered.rows).toHaveLength(1)
+  })
+
+  it('rejects unknown datasets and unknown filter columns', () => {
+    seedJstOrders()
+
+    expect(() => queryDataset(ctx.db, { datasetId: 'nope' })).toThrow('数据表不存在：nope')
+    expect(() =>
+      queryDataset(ctx.db, { datasetId: 'jst-orders', filters: { x: '1' } }),
+    ).toThrow('未知过滤列：x')
+    // Physical column names are not accepted as filter keys.
+    expect(() =>
+      queryDataset(ctx.db, { datasetId: 'jst-orders', filters: { 列1: 'X9' } }),
+    ).toThrow('未知过滤列：列1')
+  })
+
+  it('returns preset columns and no rows for manual datasets that are not built yet', () => {
+    expect(queryDataset(ctx.db, { datasetId: 'store-alipay-bill' })).toEqual({
+      columns: manualColumns(),
+      rows: [],
+      total: 0,
+    })
+    expect(queryDataset(ctx.db, { datasetId: 'procurement-alipay-bill' })).toEqual({
+      columns: manualColumns(),
       rows: [],
       total: 0,
     })
   })
 
-  it('searches keywords across every data column and combines with period', () => {
-    seedRawFile(db, { id: 'rf-oct', period: '2026-10', importedAt: '2026-10-02T10:00:00.000Z' })
-    writeRows(db, {
-      rawFileId: 'rf-oct',
-      period: '2026-10',
-      rows: [{ 店铺: '测试店', 订单号: 'B1', 金额: 500 }],
+  it('queries manual dataset rows once their table exists, current rows only', () => {
+    seedRawFile({ id: 'rf-a', source: 'store-alipay-bill', isCurrent: false })
+    writeRows({
+      rawFileId: 'rf-a',
+      itemId: 'store-alipay-bill',
+      tableName: '店铺支付宝账单',
+      title: '店铺支付宝账单',
+      rows: [{ 账号名称: '店铺A', 账务流水号: 'OLD' }],
+    })
+    seedRawFile({ id: 'rf-b', source: 'store-alipay-bill' })
+    writeRows({
+      rawFileId: 'rf-b',
+      itemId: 'store-alipay-bill',
+      tableName: '店铺支付宝账单',
+      title: '店铺支付宝账单',
+      rows: [
+        { 账号名称: '店铺A', 账务流水号: 'T1' },
+        { 账号名称: '店铺B', 账务流水号: 'T2' },
+      ],
     })
 
-    expect(queryDataset(db, def, { keyword: '联调' }).rows.map((r) => r.订单号)).toEqual(['A1'])
-    expect(queryDataset(db, def, { keyword: 'A2' }).rows.map((r) => r.订单号)).toEqual(['A2'])
-    // Numbers are matched as text too.
-    expect(queryDataset(db, def, { keyword: '255' }).rows.map((r) => r.订单号)).toEqual(['A2'])
-    expect(queryDataset(db, def, { keyword: '不存在的词' })).toMatchObject({ rows: [], total: 0 })
-    expect(queryDataset(db, def, { keyword: '' }).total).toBe(3)
-    expect(queryDataset(db, def, { period: '2026-10', keyword: '联调' }).total).toBe(0)
-    expect(queryDataset(db, def, { period: '2026-10', keyword: 'B1' }).total).toBe(1)
-  })
+    const result = queryDataset(ctx.db, {
+      datasetId: 'store-alipay-bill',
+      period: '2026-11',
+    })
+    expect(result.total).toBe(2)
+    expect(result.columns.map((column) => column.key)).toEqual(['账号名称', '账务流水号'])
+    expect(result.rows[0]).toEqual({ 账号名称: '店铺B', 账务流水号: 'T2' })
+    expect(result.rows.every((row) => row.账务流水号 !== 'OLD')).toBe(true)
 
-  it('applies filters to columns and rejects unknown filter columns', () => {
-    const byStore = queryDataset(db, def, { filters: { 店铺: '联调' } })
-    expect(byStore.total).toBe(1)
-    expect(byStore.rows[0].订单号).toBe('A1')
-    expect(queryDataset(db, def, { filters: { 店铺: '联调', 订单号: 'A2' } }).total).toBe(0)
-    expect(queryDataset(db, def, { filters: { 店铺: '联调', 订单号: 'A1' } }).total).toBe(1)
-    expect(queryDataset(db, def, { filters: { 店铺: '' } }).total).toBe(2)
-    expect(() => queryDataset(db, def, { filters: { nope: 'x' } })).toThrow(/未知过滤列/)
-    expect(() => queryDataset(db, def, { filters: { _wb_period: '2026-11' } })).toThrow(
-      /未知过滤列/,
-    )
-
-    const injected = queryDataset(db, def, { filters: { 店铺: "%' OR '1'='1" } })
-    expect(injected.rows).toEqual([])
-    expect(injected.total).toBe(0)
-  })
-
-  it('orders by row id desc, defaults limit to 100, caps it at 500 and applies offset', () => {
-    seedRawFile(db, { id: 'rf-bulk' })
-    const rows: Record<string, unknown>[] = []
-    for (let i = 1; i <= 520; i++) {
-      rows.push({ 店铺: '测试店', 订单号: `B${String(i).padStart(3, '0')}`, 金额: i })
-    }
-    writeRows(db, { rawFileId: 'rf-bulk', period: '2026-11', rows })
-
-    const defaults = queryDataset(db, def)
-    expect(defaults.total).toBe(522)
-    expect(defaults.rows).toHaveLength(100)
-    expect(defaults.rows[0].订单号).toBe('B520')
-    expect(defaults.rows[99].订单号).toBe('B421')
-
-    const capped = queryDataset(db, def, { limit: 10_000 })
-    expect(capped.total).toBe(522)
-    expect(capped.rows).toHaveLength(500)
-
-    const offset = queryDataset(db, def, { limit: 10, offset: 5 })
-    expect(offset.rows[0].订单号).toBe('B515')
-    expect(offset.rows[9].订单号).toBe('B506')
-
-    const tail = queryDataset(db, def, { offset: 520 })
-    expect(tail.rows.map((r) => r.订单号)).toEqual(['A2', 'A1'])
-
-    const beyond = queryDataset(db, def, { limit: 10, offset: 1000 })
-    expect(beyond.rows).toEqual([])
-    expect(beyond.total).toBe(522)
-
-    const filtered = queryDataset(db, def, { keyword: '联调', limit: 5 })
+    const filtered = queryDataset(ctx.db, {
+      datasetId: 'store-alipay-bill',
+      period: '2026-11',
+      filters: { 账号名称: '店铺A' },
+    })
     expect(filtered.total).toBe(1)
-    expect(filtered.rows).toHaveLength(1)
+    expect(filtered.rows[0].账务流水号).toBe('T1')
+
+    expect(
+      queryDataset(ctx.db, { datasetId: 'store-alipay-bill', period: '2026-10' }).total,
+    ).toBe(0)
   })
 
-  it('rejects unsafe table names, escapes column identifiers and handles empty-column tables', () => {
-    expect(() =>
-      queryDataset(db, { ...def, table: 'jst_orders_data; DROP TABLE raw_files' }),
-    ).toThrow(/数据表名不合法/)
-    expect(() => queryDataset(db, { ...def, table: 'Jst_Orders_Data' })).toThrow(/数据表名不合法/)
-    expect(() => queryDataset(db, { ...def, table: '' })).toThrow(/数据表名不合法/)
-    expect(queryDataset(db, def).total).toBe(2)
-
-    // Column keys with quotes or SQL-looking text are quoted safely.
-    seedRawFile(db, { id: 'rf-quote' })
-    const quoted = writeRows(db, {
-      itemId: 'quoted',
-      tableName: 'quoted_data',
-      title: '引号表',
-      rawFileId: 'rf-quote',
-      period: '2026-12',
-      rows: [{ 'a"b': 'value' }],
-    })
-    expect(queryDataset(db, quoted, { keyword: 'value' }).rows).toEqual([{ 'a"b': 'value' }])
-    expect(() =>
-      queryDataset(db, {
-        ...quoted,
-        columns: [{ key: 'x" FROM raw_files --', label: 'x', kind: 'text' }],
-      }),
-    ).toThrow(/no such column/i)
-
-    seedRawFile(db, { id: 'rf-empty' })
-    writeCollectionRows(db, {
-      itemId: 'empty-item',
-      tableName: 'empty_item_data',
-      title: '空表',
+  it('handles collection tables without data columns', () => {
+    seedRawFile({ id: 'rf-empty' })
+    writeRows({
       rawFileId: 'rf-empty',
-      accountId: 'acc-1',
-      period: '2026-11',
+      itemId: 'empty-item',
+      tableName: '空表',
+      title: '空表',
       rows: [],
-      now: NOW,
     })
-    const emptyDef = listCollectionDatasets(db).find((item) => item.id === 'empty-item')!
-    expect(queryDataset(db, emptyDef)).toEqual({ columns: [], rows: [], total: 0 })
-  })
-})
 
-describe('listRawFiles', () => {
-  let db: Db
-
-  beforeEach(() => {
-    db = openDatabase(':memory:')
-    migrate(db)
-    seedCategory(db)
-    seedAccount(db, 'acc-1', '联调账号')
-    seedAccount(db, 'acc-2', '测试账号')
-    seedRawFile(db, {
-      id: 'r1',
-      ownerId: 'acc-1',
-      source: 'jst-orders',
-      period: '2026-11',
-      isCurrent: true,
-      parseStatus: 'done',
-      importedAt: '2026-11-01T08:00:00.000Z',
+    expect(listDatasets(ctx.db).find((dataset) => dataset.id === 'empty-item')?.columns).toEqual([])
+    expect(queryDataset(ctx.db, { datasetId: 'empty-item' })).toEqual({
+      columns: [],
+      rows: [],
+      total: 0,
     })
-    seedRawFile(db, {
-      id: 'r2',
-      ownerId: 'acc-2',
-      source: 'jst-refunds',
-      period: '2026-11',
-      isCurrent: true,
-      parseStatus: 'done',
-      importedAt: '2026-11-03T08:00:00.000Z',
-    })
-    seedRawFile(db, {
-      id: 'r3',
-      ownerId: 'acc-1',
-      source: 'jst-refunds',
-      period: '2026-10',
-      isCurrent: false,
-      parseStatus: 'pending',
-      importedAt: '2026-11-02T08:00:00.000Z',
-    })
-    seedRawFile(db, {
-      id: 'r4',
-      ownerId: 'ghost',
-      source: 'jst-orders',
-      period: '2026-10',
-      isCurrent: true,
-      parseStatus: 'done',
-      importedAt: '2026-11-02T08:00:00.000Z',
-    })
-  })
-
-  afterEach(() => {
-    db.close()
-  })
-
-  it('orders newest first with rowid tie-break and joins the owning account name', () => {
-    const all = listRawFiles(db)
-    expect(all.map((f) => f.id)).toEqual(['r2', 'r4', 'r3', 'r1'])
-    expect(all[0]).toEqual({
-      id: 'r2',
-      path: 'C:/raw/r2.json',
-      sha256: 'sha-r2',
-      source: 'jst-refunds',
-      period: '2026-11',
-      ownerType: 'account',
-      ownerId: 'acc-2',
-      batchId: 'batch-r2',
-      isCurrent: true,
-      parseStatus: 'done',
-      importedAt: '2026-11-03T08:00:00.000Z',
-      ownerName: '测试账号',
-    })
-    expect(all[1].ownerName).toBe('')
-    expect(all[2].isCurrent).toBe(false)
-    expect(all[2].parseStatus).toBe('pending')
-    expect(all[3].ownerName).toBe('联调账号')
-  })
-
-  it('filters by period and source when provided', () => {
-    expect(listRawFiles(db, { period: '2026-11' }).map((f) => f.id)).toEqual(['r2', 'r1'])
-    expect(listRawFiles(db, { source: 'jst-orders' }).map((f) => f.id)).toEqual(['r4', 'r1'])
-    expect(listRawFiles(db, { period: '2026-10', source: 'jst-orders' }).map((f) => f.id)).toEqual([
-      'r4',
-    ])
-    expect(listRawFiles(db, { source: 'missing' })).toEqual([])
-    expect(listRawFiles(db, { period: '2026-09' })).toEqual([])
-    expect(listRawFiles(db, { period: '', source: '' })).toHaveLength(4)
-    expect(listRawFiles(db, {})).toHaveLength(4)
-  })
-})
-
-describe('getRawFilePath', () => {
-  let db: Db
-  const rawRoot = join(tmpdir(), 'wb-raw-root')
-
-  beforeEach(() => {
-    db = openDatabase(':memory:')
-    migrate(db)
-    seedRawFile(db, { id: 'r1', path: join(rawRoot, '2026-11', 'r1.json') })
-    seedRawFile(db, { id: 'r2', path: join(rawRoot, '..', 'evil.json') })
-    seedRawFile(db, { id: 'r3', path: `${rawRoot}-sibling/x.json` })
-  })
-
-  afterEach(() => {
-    db.close()
-  })
-
-  it('returns the resolved path for a raw file inside rawRoot', () => {
-    expect(getRawFilePath(db, rawRoot, 'r1')).toBe(resolve(join(rawRoot, '2026-11', 'r1.json')))
-  })
-
-  it('rejects unknown raw file ids', () => {
-    expect(() => getRawFilePath(db, rawRoot, 'missing')).toThrow('原始文件不存在：missing')
-  })
-
-  it('rejects paths that escape rawRoot or share only a prefix with it', () => {
-    expect(() => getRawFilePath(db, rawRoot, 'r2')).toThrow('原始文件路径超出数据目录')
-    expect(() => getRawFilePath(db, rawRoot, 'r3')).toThrow('原始文件路径超出数据目录')
   })
 })
