@@ -7,7 +7,7 @@ export type { RawFileRecord as RawFileInfo } from './rawFiles'
 export interface DatasetColumn {
   key: string
   label: string
-  kind: 'text'
+  kind: 'text' | 'number' | 'money' | 'date' | 'datetime'
 }
 
 export interface DatasetDef {
@@ -30,7 +30,7 @@ export interface DatasetQueryInput {
 
 export interface DatasetQueryResult {
   columns: DatasetColumn[]
-  rows: Record<string, string | null>[]
+  rows: Record<string, string | number | null>[]
   total: number
 }
 
@@ -160,7 +160,7 @@ export function queryDataset(
         ORDER BY t."行序号" DESC
         LIMIT ? OFFSET ?`,
     )
-    .all(...params, limit, offset) as unknown as Record<string, string | null>[]
+    .all(...params, limit, offset) as unknown as Record<string, string | number | null>[]
 
   return { columns, rows: rows.map((row) => ({ ...row })), total }
 }
