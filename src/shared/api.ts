@@ -27,18 +27,18 @@ import type { BillAccountMapping } from '../core/imports/accountMappings'
 import type { StatBinding, StatisticsBindings } from '../core/statistics/bindings'
 import type { Disposition, LatestStatRun } from '../core/statistics/runner'
 import type { StatItemInfo } from '../core/statistics/types'
-import type { ProcurementReconciliationResult } from '../core/statistics/procurementReconciliation'
-import type { AuthUser, IngestRawFileResult } from './serverApi'
+import type { JstReconciliationResult } from '../core/statistics/jstReconciliation'
+import type { AlipayReconciliationResult } from '../core/statistics/alipayReconciliation'
+import type {
+  ProcurementReconciliationResult,
+  RemoveAlipayManualMatchInput,
+  RemoveRegistrationManualMatchInput,
+  SaveAlipayManualMatchInput,
+  SaveRegistrationManualMatchInput,
+} from '../core/statistics/procurementReconciliation'
+import type { IngestRawFileResult } from '../core/data/rawFiles'
 
 export interface WorkbenchApi {
-  events: {
-    onUnauthorized(listener: () => void): () => void
-  }
-  auth: {
-    status(): Promise<{ serverUrl: string; loggedIn: boolean; user: AuthUser | null }>
-    login(input: { serverUrl?: string; username: string; password: string }): Promise<AuthUser>
-    logout(): Promise<void>
-  }
   settings: {
     getProfileRoot(): Promise<string>
     setProfileRoot(p: string): Promise<void>
@@ -129,6 +129,16 @@ export interface WorkbenchApi {
     run(input: { period: string }): Promise<{ runIds: Record<string, string> }>
     latest(itemId: string, period: string): Promise<LatestStatRun | null>
     procurementReconciliation(period: string): Promise<ProcurementReconciliationResult>
+    alipayReconciliation(period: string): Promise<AlipayReconciliationResult>
+    jstReconciliation(): Promise<JstReconciliationResult>
+    saveAlipayManualMatch(input: SaveAlipayManualMatchInput): Promise<ProcurementReconciliationResult>
+    removeAlipayManualMatch(input: RemoveAlipayManualMatchInput): Promise<ProcurementReconciliationResult>
+    saveRegistrationManualMatch(
+      input: SaveRegistrationManualMatchInput,
+    ): Promise<ProcurementReconciliationResult>
+    removeRegistrationManualMatch(
+      input: RemoveRegistrationManualMatchInput,
+    ): Promise<ProcurementReconciliationResult>
   }
   exceptions: {
     setDisposition(

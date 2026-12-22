@@ -33,17 +33,40 @@ import type {
   ScriptResult,
   WpsSpreadsheetInspectResult,
 } from './collection/types'
-import type {
-  DatasetDef,
-  DatasetQueryInput,
-  DatasetQueryResult,
-  RawFileInfo,
+import {
+  listDatasets,
+  queryDataset,
+  type DatasetDef,
+  type DatasetQueryInput,
+  type DatasetQueryResult,
+  type RawFileInfo,
 } from './data/datasets'
+import {
+  getRawFileDownload,
+  hasAccountData,
+  importManualBillAndIngest,
+  importRawFileAndIngest,
+  listRawFiles,
+  type IngestRawFileResult,
+} from './data/rawFiles'
+import {
+  listBillAccountMappings,
+  removeBillAccountMapping,
+  saveBillAccountMapping,
+} from './data/accountMappings'
 import type { BillAccountMapping } from './imports/accountMappings'
 import { migrate, openDatabase } from './db/database'
-import { createServerApiClient, ServerApiError } from './server/client'
-import { readLocalConfig, writeLocalConfig, type TokenStore } from './settings/localConfig'
-import type { AuthUser, IngestRawFileResult, ServerApiClient } from '../shared/serverApi'
+import { readLocalConfig, writeLocalConfig } from './settings/localConfig'
+import { computeStatisticItem } from './statistics/compute'
+import { loadJstReconciliation } from './statistics/jstReconciliationStore'
+import { loadAlipayReconciliation } from './statistics/alipayReconciliationStore'
+import {
+  loadProcurementReconciliation,
+  removeAlipayManualMatch,
+  removeRegistrationManualMatch,
+  saveAlipayManualMatch,
+  saveRegistrationManualMatch,
+} from './statistics/procurementReconciliationStore'
 import { ensureBuiltInWpsAccount } from './accounts/wpsAccount'
 import { WPS_ACCOUNT_ID } from './accounts/wpsConstants'
 import {
@@ -70,17 +93,19 @@ import {
   type LatestStatRun,
 } from './statistics/runner'
 import type { StatItemInfo } from './statistics/types'
-import type { ProcurementReconciliationResult } from './statistics/procurementReconciliation'
+import type { JstReconciliationResult } from './statistics/jstReconciliation'
+import type { AlipayReconciliationResult } from './statistics/alipayReconciliation'
+import type {
+  ProcurementReconciliationResult,
+  RemoveAlipayManualMatchInput,
+  RemoveRegistrationManualMatchInput,
+  SaveAlipayManualMatchInput,
+  SaveRegistrationManualMatchInput,
+} from './statistics/procurementReconciliation'
 
 const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 
 export interface WorkbenchApp {
-  auth: {
-    status(): Promise<{ serverUrl: string; loggedIn: boolean; user: AuthUser | null }>
-    login(input: { serverUrl?: string; username: string; password: string }): Promise<AuthUser>
-    logout(): Promise<void>
-    onUnauthorized(listener: () => void): () => void
-  }
   settings: {
     getProfileRoot(): string
     setProfileRoot(path: string): void
@@ -178,6 +203,16 @@ export interface WorkbenchApp {
     run(input: { period: string }): Promise<{ runIds: Record<string, string> }>
     latest(itemId: string, period: string): LatestStatRun | null
     procurementReconciliation(period: string): Promise<ProcurementReconciliationResult>
+    alipayReconciliation(period: string): Promise<AlipayReconciliationResult>
+    jstReconciliation(): Promise<JstReconciliationResult>
+    saveAlipayManualMatch(input: SaveAlipayManualMatchInput): Promise<ProcurementReconciliationResult>
+    removeAlipayManualMatch(input: RemoveAlipayManualMatchInput): Promise<ProcurementReconciliationResult>
+    saveRegistrationManualMatch(
+      input: SaveRegistrationManualMatchInput,
+    ): Promise<ProcurementReconciliationResult>
+    removeRegistrationManualMatch(
+      input: RemoveRegistrationManualMatchInput,
+    ): Promise<ProcurementReconciliationResult>
   }
   exceptions: {
     setDisposition(
@@ -198,12 +233,6 @@ export function createWorkbenchApp(options: {
   runInspectScript?: (script: string) => Promise<ScriptResult>
   now?: () => Date
   newId?: () => string
-  tokenStore?: TokenStore
-  serverClientFactory?: (opts: {
-    baseUrl: string
-    token: string | null
-    onUnauthorized: () => void
-  }) => ServerApiClient
 }): WorkbenchApp {
   const { dataDir, defaultProfileRoot } = options
   const now = options.now ?? (() => new Date())
@@ -217,55 +246,6 @@ export function createWorkbenchApp(options: {
   ensureBuiltInWpsAccount(db, { now })
 
   const configPath = join(dataDir, 'config.json')
-  const memoryToken: { value: string | null } = { value: null }
-  const tokenStore: TokenStore = options.tokenStore ?? {
-    get: () => memoryToken.value,
-    set: (token) => {
-      memoryToken.value = token
-    },
-  }
-  const createClient =
-    options.serverClientFactory ??
-    ((opts: { baseUrl: string; token: string | null; onUnauthorized: () => void }) =>
-      createServerApiClient(opts))
-
-  let activeClient: ServerApiClient | null = null
-  let activeUser: AuthUser | null = null
-  const unauthorizedListeners = new Set<() => void>()
-  const notifyUnauthorized = (): void => {
-    for (const listener of [...unauthorizedListeners]) {
-      try {
-        listener()
-      } catch {
-        // A failing listener must not break other listeners or auth state.
-      }
-    }
-  }
-  const clearAuth = (notify = false): void => {
-    let hadToken = false
-    try {
-      hadToken = tokenStore.get() !== null
-    } catch {
-      hadToken = false
-    }
-    const hadSession = activeClient !== null || activeUser !== null || hadToken
-    activeClient = null
-    activeUser = null
-    try {
-      tokenStore.set(null)
-    } catch {
-      // Best effort while clearing state after an unauthorized response.
-    }
-    if (notify && hadSession) notifyUnauthorized()
-  }
-  const getServerClient = (): ServerApiClient => {
-    if (activeClient) return activeClient
-    const serverUrl = readLocalConfig(configPath)?.serverUrl ?? ''
-    const token = tokenStore.get()
-    if (!serverUrl || !token) throw new Error('未登录，请先连接服务端')
-    activeClient = createClient({ baseUrl: serverUrl, token, onUnauthorized: () => clearAuth(true) })
-    return activeClient
-  }
 
   const getProfileRoot = (): string => {
     const config = readLocalConfig(configPath)
@@ -278,73 +258,7 @@ export function createWorkbenchApp(options: {
     if (!trimmed) throw new Error('环境根目录不能为空')
     const resolved = resolve(trimmed)
     mkdirSync(resolved, { recursive: true })
-    const config = readLocalConfig(configPath) ?? { serverUrl: '', profileRoot: defaultProfileRoot }
-    writeLocalConfig(configPath, { ...config, profileRoot: resolved })
-  }
-
-  const auth: WorkbenchApp['auth'] = {
-    async status() {
-      const serverUrl = readLocalConfig(configPath)?.serverUrl ?? ''
-      const token = tokenStore.get()
-      if (!serverUrl || !token) {
-        activeClient = null
-        activeUser = null
-        return { serverUrl, loggedIn: false, user: null }
-      }
-      try {
-        const user = await getServerClient().me()
-        activeUser = user
-        return { serverUrl, loggedIn: true, user }
-      } catch (err) {
-        if (err instanceof ServerApiError && err.status === 401) clearAuth(true)
-        return { serverUrl, loggedIn: false, user: null }
-      }
-    },
-    onUnauthorized(listener) {
-      unauthorizedListeners.add(listener)
-      return () => {
-        unauthorizedListeners.delete(listener)
-      }
-    },
-    async login(input) {
-      const rawUrl = (input.serverUrl ?? readLocalConfig(configPath)?.serverUrl ?? '')
-        .trim()
-        .replace(/\/+$/, '')
-      let parsed: URL
-      try {
-        parsed = new URL(rawUrl)
-      } catch {
-        throw new Error('服务端地址必须是 http:// 或 https:// 开头的有效网址')
-      }
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        throw new Error('服务端地址必须是 http:// 或 https:// 开头的有效网址')
-      }
-      const loginClient = createClient({ baseUrl: rawUrl, token: null, onUnauthorized: () => {} })
-      const result = await loginClient.login({ username: input.username, password: input.password })
-      const config = readLocalConfig(configPath) ?? {
-        serverUrl: '',
-        profileRoot: defaultProfileRoot,
-      }
-      writeLocalConfig(configPath, { ...config, serverUrl: rawUrl })
-      tokenStore.set(result.token)
-      activeClient = createClient({
-        baseUrl: rawUrl,
-        token: result.token,
-        onUnauthorized: () => clearAuth(true),
-      })
-      activeUser = result.user
-      return result.user
-    },
-    async logout() {
-      if (activeClient) {
-        try {
-          await activeClient.logout()
-        } catch {
-          // Best effort logout; local session is still cleared.
-        }
-      }
-      clearAuth()
-    },
+    writeLocalConfig(configPath, { profileRoot: resolved })
   }
 
   const categories = createCategoryService(db, { now, newId })
@@ -354,7 +268,7 @@ export function createWorkbenchApp(options: {
     now,
     newId,
     profileBrowser: options.profileBrowser ?? createProfileBrowser(),
-    hasCollectedData: (accountId) => getServerClient().hasAccountData(accountId),
+    hasCollectedData: async (accountId) => hasAccountData(db, accountId),
   })
 
   const collectionRegistry = createCollectionRegistry()
@@ -369,7 +283,7 @@ export function createWorkbenchApp(options: {
   const collectionRunner = createCollectionRunner(db, {
     registry: collectionRegistry,
     tmpRoot: join(dataDir, 'tmp', 'collect'),
-    ingest: (input) => getServerClient().ingestRawFile(input),
+    ingest: (input) => importRawFileAndIngest(db, collectionRegistry, input, { dataDir, now, newId }),
     runScript: options.runScript ?? defaultRunScript,
     now,
     newId,
@@ -474,15 +388,9 @@ export function createWorkbenchApp(options: {
           { period, params: binding.params, stores },
           {
             compute: (computeInput) =>
-              getServerClient().computeStatistic({
-                itemId: computeInput.itemId,
+              computeStatisticItem(db, item, {
                 period: computeInput.period,
-                params:
-                  typeof computeInput.params === 'object' &&
-                  computeInput.params !== null &&
-                  !Array.isArray(computeInput.params)
-                    ? (computeInput.params as Record<string, unknown>)
-                    : {},
+                params: computeInput.params,
                 stores: computeInput.stores,
               }),
             now,
@@ -498,7 +406,6 @@ export function createWorkbenchApp(options: {
   }
 
   return {
-    auth,
     settings: { getProfileRoot, setProfileRoot },
     categories: {
       list: () => categories.list(),
@@ -593,18 +500,15 @@ export function createWorkbenchApp(options: {
         wpsSpreadsheets.replaceForAccount(accountId, entries),
     },
     data: {
-      datasets: async () => getServerClient().datasets(),
-      queryDataset: async (input) => getServerClient().queryDataset(input),
-      listRawFiles: async (filter) => getServerClient().listRawFiles(filter),
-      revealRawFile: async (id) =>
-        getServerClient().downloadRawFile(id, join(dataDir, 'raw-cache', id)),
-      importManualBill: async (input) => getServerClient().importManualBill(input),
-      listBillAccountMappings: async (datasetId) =>
-        getServerClient().listBillAccountMappings(datasetId),
-      saveBillAccountMapping: async (input) =>
-        getServerClient().saveBillAccountMapping(input),
-      removeBillAccountMapping: async (input) =>
-        getServerClient().removeBillAccountMapping(input),
+      datasets: async () => listDatasets(db),
+      queryDataset: async (input) => queryDataset(db, input),
+      listRawFiles: async (filter) => listRawFiles(db, filter),
+      revealRawFile: async (id) => getRawFileDownload(db, dataDir, id).absolutePath,
+      importManualBill: async (input) =>
+        importManualBillAndIngest(db, input, { dataDir, now, newId }),
+      listBillAccountMappings: async (datasetId) => listBillAccountMappings(db, datasetId),
+      saveBillAccountMapping: async (input) => saveBillAccountMapping(db, input, now()),
+      removeBillAccountMapping: async (input) => removeBillAccountMapping(db, input),
     },
     statistics: {
       items: () => statisticsRegistry.listInfo(),
@@ -612,8 +516,13 @@ export function createWorkbenchApp(options: {
       saveBinding: saveStatBinding,
       run: runStatistics,
       latest: (itemId, period) => getLatestStatRun(db, itemId, period),
-      procurementReconciliation: (period) =>
-        getServerClient().procurementReconciliation(period),
+      procurementReconciliation: (period) => loadProcurementReconciliation(db, period),
+      alipayReconciliation: (period) => loadAlipayReconciliation(db, period),
+      jstReconciliation: () => loadJstReconciliation(db),
+      saveAlipayManualMatch: (input) => saveAlipayManualMatch(db, input),
+      removeAlipayManualMatch: (input) => removeAlipayManualMatch(db, input),
+      saveRegistrationManualMatch: (input) => saveRegistrationManualMatch(db, input),
+      removeRegistrationManualMatch: (input) => removeRegistrationManualMatch(db, input),
     },
     exceptions: {
       setDisposition: (id, input) => setExceptionDisposition(db, id, input, now),

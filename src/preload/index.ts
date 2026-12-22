@@ -1,25 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { WorkbenchApi } from '../shared/api'
-import { AUTH_UNAUTHORIZED_EVENT, CHANNELS } from '../shared/channels'
+import { CHANNELS } from '../shared/channels'
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
   ipcRenderer.invoke(channel, ...args) as Promise<T>
 
 const api: WorkbenchApi = {
-  events: {
-    onUnauthorized: (listener) => {
-      const handler = (): void => listener()
-      ipcRenderer.on(AUTH_UNAUTHORIZED_EVENT, handler)
-      return () => {
-        ipcRenderer.removeListener(AUTH_UNAUTHORIZED_EVENT, handler)
-      }
-    }
-  },
-  auth: {
-    status: () => invoke(CHANNELS.auth.status),
-    login: (input) => invoke(CHANNELS.auth.login, input),
-    logout: () => invoke(CHANNELS.auth.logout)
-  },
   settings: {
     getProfileRoot: () => invoke(CHANNELS.settings.getProfileRoot),
     setProfileRoot: (p) => invoke(CHANNELS.settings.setProfileRoot, p)
@@ -99,7 +85,17 @@ const api: WorkbenchApi = {
     run: (input) => invoke(CHANNELS.statistics.run, input),
     latest: (itemId, period) => invoke(CHANNELS.statistics.latest, itemId, period),
     procurementReconciliation: (period) =>
-      invoke(CHANNELS.statistics.procurementReconciliation, period)
+      invoke(CHANNELS.statistics.procurementReconciliation, period),
+    alipayReconciliation: (period) =>
+      invoke(CHANNELS.statistics.alipayReconciliation, period),
+    jstReconciliation: () => invoke(CHANNELS.statistics.jstReconciliation),
+    saveAlipayManualMatch: (input) => invoke(CHANNELS.statistics.saveAlipayManualMatch, input),
+    removeAlipayManualMatch: (input) =>
+      invoke(CHANNELS.statistics.removeAlipayManualMatch, input),
+    saveRegistrationManualMatch: (input) =>
+      invoke(CHANNELS.statistics.saveRegistrationManualMatch, input),
+    removeRegistrationManualMatch: (input) =>
+      invoke(CHANNELS.statistics.removeRegistrationManualMatch, input)
   },
   exceptions: {
     setDisposition: (id, input) => invoke(CHANNELS.exceptions.setDisposition, id, input)

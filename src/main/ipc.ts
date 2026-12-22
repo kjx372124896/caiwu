@@ -18,13 +18,6 @@ export function registerIpc(
     ipcMain.handle(channel, (_event, ...args: unknown[]) => fn(...(args as A)))
   }
 
-  handle(CHANNELS.auth.status, () => app.auth.status())
-  handle(
-    CHANNELS.auth.login,
-    (input: Parameters<WorkbenchApp['auth']['login']>[0]) => app.auth.login(input)
-  )
-  handle(CHANNELS.auth.logout, () => app.auth.logout())
-
   handle(CHANNELS.settings.getProfileRoot, () => app.settings.getProfileRoot())
   handle(CHANNELS.settings.setProfileRoot, (p: string) => app.settings.setProfileRoot(p))
 
@@ -183,6 +176,30 @@ export function registerIpc(
   )
   handle(CHANNELS.statistics.procurementReconciliation, (period: string) =>
     app.statistics.procurementReconciliation(period)
+  )
+  handle(CHANNELS.statistics.alipayReconciliation, (period: string) =>
+    app.statistics.alipayReconciliation(period)
+  )
+  handle(CHANNELS.statistics.jstReconciliation, () => app.statistics.jstReconciliation())
+  handle(
+    CHANNELS.statistics.saveAlipayManualMatch,
+    (input: Parameters<WorkbenchApp['statistics']['saveAlipayManualMatch']>[0]) =>
+      app.statistics.saveAlipayManualMatch(input)
+  )
+  handle(
+    CHANNELS.statistics.removeAlipayManualMatch,
+    (input: Parameters<WorkbenchApp['statistics']['removeAlipayManualMatch']>[0]) =>
+      app.statistics.removeAlipayManualMatch(input)
+  )
+  handle(
+    CHANNELS.statistics.saveRegistrationManualMatch,
+    (input: Parameters<WorkbenchApp['statistics']['saveRegistrationManualMatch']>[0]) =>
+      app.statistics.saveRegistrationManualMatch(input)
+  )
+  handle(
+    CHANNELS.statistics.removeRegistrationManualMatch,
+    (input: Parameters<WorkbenchApp['statistics']['removeRegistrationManualMatch']>[0]) =>
+      app.statistics.removeRegistrationManualMatch(input)
   )
 
   handle(

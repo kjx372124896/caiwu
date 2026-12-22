@@ -1,6 +1,6 @@
 import type { WorkbenchApi } from './api'
 
-type IpcApi = Omit<WorkbenchApi, 'events'>
+type IpcApi = WorkbenchApi
 
 type ChannelTree = {
   [Domain in keyof IpcApi]: {
@@ -8,16 +8,9 @@ type ChannelTree = {
   }
 }
 
-export const AUTH_UNAUTHORIZED_EVENT = 'wb:auth:unauthorized'
-
 // Single source of truth for IPC channel names, shared by main/ipc.ts and preload/index.ts.
 // The mapped type makes the compiler reject any missing/renamed domain or method.
 export const CHANNELS = {
-  auth: {
-    status: 'wb:auth:status',
-    login: 'wb:auth:login',
-    logout: 'wb:auth:logout'
-  },
   settings: {
     getProfileRoot: 'wb:settings:getProfileRoot',
     setProfileRoot: 'wb:settings:setProfileRoot'
@@ -85,7 +78,13 @@ export const CHANNELS = {
     saveBinding: 'wb:statistics:saveBinding',
     run: 'wb:statistics:run',
     latest: 'wb:statistics:latest',
-    procurementReconciliation: 'wb:statistics:procurementReconciliation'
+    procurementReconciliation: 'wb:statistics:procurementReconciliation',
+    alipayReconciliation: 'wb:statistics:alipayReconciliation',
+    jstReconciliation: 'wb:statistics:jstReconciliation',
+    saveAlipayManualMatch: 'wb:statistics:saveAlipayManualMatch',
+    removeAlipayManualMatch: 'wb:statistics:removeAlipayManualMatch',
+    saveRegistrationManualMatch: 'wb:statistics:saveRegistrationManualMatch',
+    removeRegistrationManualMatch: 'wb:statistics:removeRegistrationManualMatch'
   },
   exceptions: {
     setDisposition: 'wb:exceptions:setDisposition'

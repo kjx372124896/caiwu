@@ -1,50 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
 import { migrate, openDatabase } from './db/database'
 import type { EgoCli, EgoProfile } from './profiles/egoCli'
-import type { ServerApiClient } from '../shared/serverApi'
-
-function fakeServerClient(overrides: Partial<ServerApiClient> = {}): ServerApiClient {
-  return {
-    health: vi.fn().mockResolvedValue({ ok: true, version: 'test' }),
-    login: vi.fn(),
-    logout: vi.fn().mockResolvedValue(undefined),
-    me: vi.fn().mockResolvedValue({ id: 'u1', username: 'admin', displayName: '管理员' }),
-    ingestRawFile: vi.fn().mockImplementation(async (input) => ({
-      rawFile: {
-        id: 'rf-test',
-        path: `raw/${input.period}/${input.itemId}/account-${input.accountId}/${input.fileName}`,
-        sha256: 'sha',
-        source: input.itemId,
-        period: input.period,
-        ownerType: 'account',
-        ownerId: input.accountId,
-        ownerName: input.accountName,
-        batchId: 'batch',
-        isCurrent: true,
-        parseStatus: 'done',
-        importedAt: '2026-11-01T00:00:00.000Z',
-      },
-      parseStatus: 'done',
-      rowCount: 1,
-      parseErrors: [],
-      failure: null,
-      tableName: input.itemId === 'jst-orders' ? '聚水潭订单明细' : '阿里巴巴订单明细',
-      columnCount: 1,
-    })),
-    downloadRawFile: vi.fn(),
-    datasets: vi.fn().mockResolvedValue([]),
-    queryDataset: vi.fn(),
-    listRawFiles: vi.fn().mockResolvedValue([]),
-    hasAccountData: vi.fn().mockResolvedValue(false),
-    computeStatistic: vi.fn(),
-    ...overrides,
-  } as unknown as ServerApiClient
-}
 
 async function fakeRunScript(item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> {
   const file = join(ctx.outDir, 'report.json')
@@ -71,16 +32,9 @@ describe('workbench app', () => {
 
   const openApp = (overrides: Partial<AppOptions> = {}): WorkbenchApp => {
     mkdirSync(dataDir, { recursive: true })
-    if (!existsSync(join(dataDir, 'config.json'))) {
-      writeFileSync(
-        join(dataDir, 'config.json'),
-        JSON.stringify({ serverUrl: 'http://test-server', profileRoot: defaultRoot }),
-      )
-    }
     const app = createWorkbenchApp({
       dataDir, defaultProfileRoot: defaultRoot,
-      tokenStore: { get: () => 'test-token', set: () => {} },
-      serverClientFactory: () => fakeServerClient(),
+      ego: { listProfiles: async () => [] },
       profileBrowser: {
         openProfile: async () => {},
         removeProfile: async (root, dir) => { rmSync(join(root, dir), { recursive: true, force: true }) },
@@ -120,6 +74,9 @@ describe('workbench app', () => {
     app.settings.setProfileRoot(`  ${otherRoot}  `)
     expect(app.settings.getProfileRoot()).toBe(resolve(otherRoot))
     expect(existsSync(resolve(otherRoot))).toBe(true)
+    expect(JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8'))).toEqual({
+      profileRoot: resolve(otherRoot),
+    })
     app.close()
 
     const reopened = openApp()
@@ -130,6 +87,32 @@ describe('workbench app', () => {
     const app = openApp()
     expect(() => app.settings.setProfileRoot('   ')).toThrow()
     expect(app.settings.getProfileRoot()).toBe(defaultRoot)
+  })
+
+  it('starts standalone without login and tolerates legacy config containing serverUrl', async () => {
+    mkdirSync(dataDir, { recursive: true })
+    const legacyRoot = join(base, 'legacy-ego')
+    writeFileSync(
+      join(dataDir, 'config.json'),
+      JSON.stringify({ serverUrl: 'http://old', profileRoot: legacyRoot }),
+      'utf8',
+    )
+    const app = openApp()
+    expect('auth' in app).toBe(false)
+    expect(app.settings.getProfileRoot()).toBe(legacyRoot)
+
+    await expect(app.data.datasets()).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'store-alipay-bill' })]),
+    )
+    await expect(app.data.listRawFiles()).resolves.toEqual([])
+    expect(app.collection.items().map((i) => i.id)).toContain('jst-orders')
+    expect(app.statistics.items().map((i) => i.id)).toContain('store-sales-expense')
+
+    const otherRoot = join(base, 'legacy-changed')
+    app.settings.setProfileRoot(otherRoot)
+    expect(JSON.parse(readFileSync(join(dataDir, 'config.json'), 'utf8'))).toEqual({
+      profileRoot: resolve(otherRoot),
+    })
   })
 
   it('delegates category, field, relation and account management', async () => {
@@ -336,49 +319,53 @@ describe('workbench app', () => {
     expect(app.collection.listBatches()).toHaveLength(1)
     expect(app.collection.listBatches(1)[0].id).toBe(first.batchId)
 
+    const rawFiles = await app.data.listRawFiles()
+    expect(rawFiles).toHaveLength(1)
+    expect(rawFiles[0]).toMatchObject({
+      source: 'jst-orders',
+      period: '2026-11',
+      ownerId: jstAccount.id,
+      ownerName: jstAccount.name,
+      parseStatus: 'done',
+      isCurrent: true,
+    })
+    const rawPath = await app.data.revealRawFile(rawFiles[0].id)
+    expect(rawPath.startsWith(join(dataDir, 'raw'))).toBe(true)
+    expect(existsSync(rawPath)).toBe(true)
+    const datasets = await app.data.datasets()
+    expect(datasets.find((dataset) => dataset.id === 'jst-orders')).toMatchObject({
+      table: '聚水潭订单明细',
+    })
+    const queried = await app.data.queryDataset({ datasetId: 'jst-orders', period: '2026-11' })
+    expect(queried.total).toBe(1)
+    expect(queried.rows[0]).toMatchObject({ 店铺: '联调店', 内部订单号: '2450750' })
+
   })
 
-  it('wires statistics runs and exception dispositions against the server', async () => {
-    const computeStatistic = vi.fn(async (input: { stores: { id: string }[] }) => {
-      const storeId = input.stores[0].id
-      return {
-        metrics: [
-          { storeId, key: 'sales_cents', label: '销售额', valueCents: 10000 },
-          { storeId, key: 'expense_cents', label: '支出', valueCents: 1000 },
-          { storeId, key: 'net_cents', label: '净额', valueCents: 9000 },
-        ],
-        details: [
-          {
-            storeId,
-            storeName: '联调店',
-            orderCount: 1,
-            orderSalesCents: 10000,
-            refundCount: 0,
-            refundCents: 0,
-            expenseCents: 1000,
-            salesCents: 10000,
-            netCents: 9000,
-          },
-        ],
-        exceptions: [
-          {
-            type: 'invalid_amount',
-            storeId,
-            refKey: `${storeId}:A1`,
-            amountCents: null,
-            message: '金额无法解析',
-          },
-        ],
+  it('computes statistics locally and records runs, results, exceptions and dispositions', async () => {
+    const runScript = async (item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> => {
+      if (item.id !== 'jst-orders') {
+        return { status: 'failed', message: `unexpected item ${item.id}`, downloads: [] }
       }
-    })
+      const file = join(ctx.outDir, 'orders.json')
+      writeFileSync(
+        file,
+        JSON.stringify([
+          { 店铺名称: '联调店', 内部订单号: 'A1', 卖家实收: 100, 支出: 10 },
+          { 店铺名称: '联调店', 内部订单号: 'BAD1', 卖家实收: 'oops', 支出: 0 },
+        ]),
+        'utf8',
+      )
+      return { status: 'ok', downloads: [{ path: file, name: 'orders.json' }] }
+    }
     const app = openApp({
       ego: { listProfiles: async () => [] },
-      serverClientFactory: () =>
-        fakeServerClient({ computeStatistic: computeStatistic as never }),
+      runScript,
     })
     const categories = app.categories.list()
     const storeCat = categories.find((c) => c.name === '店铺账号')!
     const alipayCat = categories.find((c) => c.name === 'WPS')!
+    const jstCat = categories.find((c) => c.name === '聚水潭')!
     const relation = app.relations.create({
       name: '店铺支付宝',
       fromCategoryId: storeCat.id,
@@ -388,6 +375,7 @@ describe('workbench app', () => {
     })
     expect(relation.fromCategoryId).toBe(storeCat.id)
     const storeAccount = await app.accounts.create({ categoryId: storeCat.id, name: '联调店' })
+    const jstAccount = await app.accounts.create({ categoryId: jstCat.id, name: '采集账号' })
 
     expect(app.statistics.items().map((i) => i.id)).toEqual(['store-sales-expense'])
     const statBindings = app.statistics.bindings()
@@ -407,21 +395,26 @@ describe('workbench app', () => {
     const savedStat = app.statistics.saveBinding('store-sales-expense', {
       storeCategoryId: storeCat.id,
       enabled: true,
-      params: statBindings[0].params,
+      params: { ...statBindings[0].params, expenseColumn: '支出' },
     })
     expect(savedStat.storeCategoryId).toBe(storeCat.id)
 
     await expect(app.statistics.run({ period: '2026-13' })).rejects.toThrow('无效的账期：2026-13')
     expect(app.statistics.latest('store-sales-expense', '2026-13')).toBeNull()
 
+    const jstDefaults = app.collection.bindings().find((b) => b.itemId === 'jst-orders')!.params
+    app.collection.saveBinding('jst-orders', {
+      categoryId: jstCat.id,
+      accountIds: [jstAccount.id],
+      params: jstDefaults,
+      enabled: true,
+    })
+    const collected = await app.collection.runItem('jst-orders', { period: '2026-11' })
+    await app.collection.whenIdle()
+    expect(app.collection.getBatch(collected.batchId).runs[0].status).toBe('success')
+
     const statRun = await app.statistics.run({ period: '2026-11' })
     expect(statRun.runIds).toEqual({ 'store-sales-expense': expect.any(String) })
-    expect(computeStatistic).toHaveBeenCalledWith({
-      itemId: 'store-sales-expense',
-      period: '2026-11',
-      params: savedStat.params,
-      stores: [{ id: storeAccount.id, name: '联调店' }],
-    })
     let latest = app.statistics.latest('store-sales-expense', '2026-11')!
     expect(latest).not.toBeNull()
     expect(latest.status).toBe('success')
@@ -430,16 +423,25 @@ describe('workbench app', () => {
     expect(metric(latest, 'sales_cents')).toBe(10000)
     expect(metric(latest, 'expense_cents')).toBe(1000)
     expect(metric(latest, 'net_cents')).toBe(9000)
+    expect(latest.details.find((d) => d.storeId === storeAccount.id)).toMatchObject({
+      storeName: '联调店',
+      orderCount: 1,
+      salesCents: 10000,
+      expenseCents: 1000,
+      netCents: 9000,
+    })
     expect(latest.exceptions).toHaveLength(1)
     const exception = latest.exceptions[0]
     expect(exception).toMatchObject({
       itemId: 'store-sales-expense',
+      period: '2026-11',
       type: 'invalid_amount',
       storeId: storeAccount.id,
-      refKey: `${storeAccount.id}:A1`,
       amountCents: null,
+      message: '金额格式错误：卖家实收 = oops',
       disposition: 'pending',
     })
+    expect(exception.refKey).toMatch(/^\d+$/)
 
     app.exceptions.setDisposition(exception.id, {
       disposition: 'handled',
@@ -648,8 +650,6 @@ describe('workbench app', () => {
       const app = createWorkbenchApp({
         dataDir, defaultProfileRoot: defaultRoot,
         ego: { listProfiles: async () => [] },
-        tokenStore: { get: () => 'test-token', set: () => {} },
-        serverClientFactory: () => fakeServerClient(),
         profileBrowser: { openProfile: async () => {}, removeProfile: async () => {} },
       })
       apps.push(app)

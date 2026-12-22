@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
-import type { RawFileIngestor } from '../../shared/serverApi'
+import type { RawFileIngestor } from '../data/rawFiles'
 import { type Db, transaction } from '../db/database'
 import type { CollectionRegistry } from './registry'
 import type { CollectionItem, ScriptContext, ScriptResult } from './types'

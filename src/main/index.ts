@@ -1,9 +1,6 @@
-import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
 import { createWorkbenchApp, type WorkbenchApp } from '../core/app'
-import type { TokenStore } from '../core/settings/localConfig'
-import { AUTH_UNAUTHORIZED_EVENT } from '../shared/channels'
 import { registerIpc } from './ipc'
 
 let workbenchApp: WorkbenchApp | null = null
@@ -36,35 +33,7 @@ app.whenReady().then(() => {
     'User Data'
   )
 
-  const sessionPath = join(dataDir, 'session.bin')
-  const tokenStore: TokenStore = {
-    get() {
-      try {
-        if (!existsSync(sessionPath)) return null
-        if (!safeStorage.isEncryptionAvailable()) return null
-        return safeStorage.decryptString(readFileSync(sessionPath))
-      } catch {
-        return null
-      }
-    },
-    set(token) {
-      if (token === null) {
-        rmSync(sessionPath, { force: true })
-        return
-      }
-      if (!safeStorage.isEncryptionAvailable()) {
-        throw new Error('当前系统不支持安全存储，无法保存登录状态')
-      }
-      writeFileSync(sessionPath, safeStorage.encryptString(token))
-    }
-  }
-
-  workbenchApp = createWorkbenchApp({ dataDir, defaultProfileRoot, tokenStore })
-  workbenchApp.auth.onUnauthorized(() => {
-    for (const window of BrowserWindow.getAllWindows()) {
-      if (!window.isDestroyed()) window.webContents.send(AUTH_UNAUTHORIZED_EVENT)
-    }
-  })
+  workbenchApp = createWorkbenchApp({ dataDir, defaultProfileRoot })
   registerIpc(ipcMain, workbenchApp, {
     showItemInFolder: (p) => shell.showItemInFolder(p)
   })

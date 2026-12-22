@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,17 +8,8 @@ import { App } from './App'
 
 function stubWorkbench(): WorkbenchApi {
   const api = {
-    auth: {
-      status: vi.fn().mockResolvedValue({
-        serverUrl: 'http://srv',
-        loggedIn: true,
-        user: { id: 'u1', username: 'admin', displayName: '管理员' },
-      }),
-      login: vi.fn(),
-      logout: vi.fn().mockResolvedValue(undefined),
-    },
     settings: {
-      getProfileRoot: vi.fn().mockResolvedValue('C:/root'),
+      getProfileRoot: vi.fn().mockResolvedValue('C:/profiles'),
       setProfileRoot: vi.fn().mockResolvedValue(undefined),
     },
     categories: {
@@ -83,54 +74,31 @@ function stubWorkbench(): WorkbenchApi {
           purchaseRegistration: { tableFound: false, rowCount: 0, missingColumns: [] },
         },
         warnings: ['缺少数据表：采购支付宝账单'],
-        accounts: [],
-        summary: {
-          alipayPaymentCount: 0,
-          alipayPaymentCents: 0,
-          alipayRefundCount: 0,
-          alipayRefundCents: 0,
-          alipayNetCents: 0,
-          allocatedPaymentCents: 0,
-          unallocatedPaymentCents: 0,
-          allocatedRefundCents: 0,
-          unallocatedRefundCents: 0,
-          alibabaOrderCount: 0,
-          alibabaPaidOrderCount: 0,
-          alibabaPaidCents: 0,
-          alibabaDiffCents: 0,
-          registeredNetCents: 0,
-          registeredOrderCount: 0,
-          registeredNetDiffCents: 0,
-          abnormalOrderCount: 0,
-          issueCounts: {
-            missing_registration: 0,
-            purchase_diff: 0,
-            refund_diff: 0,
-            alibaba_missing: 0,
-            alibaba_diff: 0,
-            alipay_payment_unmatched: 0,
-            registration_pending: 0,
-            multi_account_payment: 0,
-            multi_store_registration: 0,
-          },
-          pendingRegistrationCount: 0,
-          pendingRegistrationPurchaseCents: 0,
-          pendingRegistrationRefundCents: 0,
-        },
-        orders: [],
-        storeSummaries: [],
-        unregisteredSummary: { missingOrderCount: 0, alipayNetCents: 0 },
-        pendingRegistrations: [],
-        unmatchedPayments: [],
-        unmatchedIncomes: [],
-        transfers: [],
+        alipayRows: [],
+        orderAlipayRows: [],
+        registrationRows: [],
+        orderRegistrationRows: [],
+        staleManualMatches: 0,
       }),
+      alipayReconciliation: vi.fn().mockResolvedValue({
+        period: '2026-11',
+        store: { tableFound: false, rowCount: 0, missingColumns: [], warnings: [], accounts: [] },
+        procurement: { tableFound: false, rowCount: 0, missingColumns: [], warnings: [], accounts: [] },
+      }),
+      jstReconciliation: vi.fn().mockResolvedValue({
+        source: { tableFound: false, rowCount: 0, missingColumns: [] },
+        warnings: ['缺少数据表：聚水潭订单明细'],
+        storeStatuses: [],
+        refundStatuses: [],
+        rows: [],
+      }),
+      saveAlipayManualMatch: vi.fn(),
+      removeAlipayManualMatch: vi.fn(),
+      saveRegistrationManualMatch: vi.fn(),
+      removeRegistrationManualMatch: vi.fn(),
     },
     exceptions: {
       setDisposition: vi.fn().mockResolvedValue(undefined),
-    },
-    events: {
-      onUnauthorized: vi.fn(() => () => {}),
     },
   }
   window.workbench = api as unknown as WorkbenchApi
@@ -144,12 +112,14 @@ afterEach(() => {
 })
 
 describe('App', () => {
-  it('renders the sidebar with four nav buttons, the accounts page by default and the profile root', async () => {
+  it('renders the sidebar immediately without a login screen and shows the profile root', async () => {
     stubWorkbench()
     render(<App />)
 
-    const nav = await screen.findByRole('navigation', { name: '主导航' })
+    const nav = screen.getByRole('navigation', { name: '主导航' })
     expect(within(nav).getByText('淘宝对账工作台')).toBeInTheDocument()
+    expect(screen.queryByText(/登录/)).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('用户名')).not.toBeInTheDocument()
 
     const accountsButton = within(nav).getByRole('button', { name: '账号管理' })
     expect(accountsButton).toHaveAttribute('aria-current', 'page')
@@ -157,9 +127,11 @@ describe('App', () => {
     expect(within(nav).getByRole('button', { name: '采集管理' })).toBeInTheDocument()
     expect(within(nav).getByRole('button', { name: '数据管理' })).toBeInTheDocument()
     expect(within(nav).getByRole('button', { name: '财务统计' })).toBeInTheDocument()
+    expect(screen.queryByText(/当前用户/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument()
 
     expect(await screen.findByRole('heading', { name: '账号列表' })).toBeInTheDocument()
-    expect(await screen.findByText('环境根目录：C:/root')).toBeInTheDocument()
+    expect(await screen.findByText('环境根目录：C:/profiles')).toBeInTheDocument()
   })
 
   it('switches the main area when clicking the other nav buttons', async () => {
@@ -182,71 +154,10 @@ describe('App', () => {
 
     await user.click(screen.getByRole('button', { name: '财务统计' }))
     expect(screen.getByRole('heading', { name: '财务统计' })).toBeInTheDocument()
-    expect(await screen.findByText('暂无采购对账数据')).toBeInTheDocument()
+    expect(await screen.findByText('缺少数据表：采购支付宝账单')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '账号管理' }))
     expect(await screen.findByRole('heading', { name: '账号列表' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '账号管理' })).toHaveAttribute('aria-current', 'page')
-  })
-
-  it('shows the login screen when logged out and enters the app after login', async () => {
-    const api = stubWorkbench()
-    const auth = api.auth as unknown as {
-      status: ReturnType<typeof vi.fn>
-      login: ReturnType<typeof vi.fn>
-    }
-    auth.status.mockResolvedValue({ serverUrl: 'http://srv', loggedIn: false, user: null })
-    auth.login.mockResolvedValue({
-      id: 'u1',
-      username: 'admin',
-      displayName: '管理员',
-    })
-    const user = userEvent.setup()
-    render(<App />)
-
-    expect(await screen.findByLabelText('用户名')).toBeInTheDocument()
-    expect(screen.getByLabelText('服务端地址')).toHaveValue('http://srv')
-    await user.type(screen.getByLabelText('用户名'), 'admin')
-    await user.type(screen.getByLabelText('密码'), 'pw')
-    await user.click(screen.getByRole('button', { name: '连接' }))
-
-    expect(auth.login).toHaveBeenCalledWith({
-      serverUrl: 'http://srv',
-      username: 'admin',
-      password: 'pw',
-    })
-    expect(await screen.findByRole('navigation', { name: '主导航' })).toBeInTheDocument()
-    expect(screen.getByText(/管理员/)).toBeInTheDocument()
-  })
-
-  it('returns to the login screen when the server reports an unauthorized event', async () => {
-    const api = stubWorkbench()
-    render(<App />)
-    await screen.findByRole('navigation', { name: '主导航' })
-
-    const events = api.events as unknown as {
-      onUnauthorized: ReturnType<typeof vi.fn>
-    }
-    expect(events.onUnauthorized).toHaveBeenCalledTimes(1)
-    const listener = events.onUnauthorized.mock.calls[0][0] as () => void
-    act(() => listener())
-    expect(await screen.findByLabelText('用户名')).toBeInTheDocument()
-    expect(screen.getByLabelText('服务端地址')).toHaveValue('http://srv')
-  })
-
-  it('logs out back to the login screen', async () => {
-    const api = stubWorkbench()
-    const auth = api.auth as unknown as {
-      status: ReturnType<typeof vi.fn>
-      logout: ReturnType<typeof vi.fn>
-    }
-    const user = userEvent.setup()
-    render(<App />)
-    await screen.findByRole('navigation', { name: '主导航' })
-
-    auth.status.mockResolvedValue({ serverUrl: 'http://srv', loggedIn: false, user: null })
-    await user.click(screen.getByRole('button', { name: '退出登录' }))
-    expect(auth.logout).toHaveBeenCalledTimes(1)
-    expect(await screen.findByLabelText('用户名')).toBeInTheDocument()
   })
 })
