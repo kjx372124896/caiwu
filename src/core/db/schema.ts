@@ -408,4 +408,78 @@ ALTER TABLE wps_spreadsheets ADD COLUMN remark TEXT NOT NULL DEFAULT '';
     sql: '',
     up: upgradeJstOrdersStoreStatusExportField,
   },
+  {
+    version: 13,
+    sql: `
+CREATE TABLE "原始文件" (
+  "序号" INTEGER PRIMARY KEY AUTOINCREMENT,
+  "编号" TEXT NOT NULL UNIQUE,
+  "存储路径" TEXT NOT NULL,
+  "原始文件名" TEXT NOT NULL DEFAULT '',
+  "哈希" TEXT NOT NULL,
+  "来源" TEXT NOT NULL,
+  "账期" TEXT NOT NULL,
+  "所属类型" TEXT NOT NULL CHECK ("所属类型" IN ('account')),
+  "所属编号" TEXT NOT NULL,
+  "所属名称" TEXT NOT NULL DEFAULT '',
+  "版本批次编号" TEXT NOT NULL,
+  "是否当前" INTEGER NOT NULL DEFAULT 1,
+  "解析状态" TEXT NOT NULL DEFAULT 'pending' CHECK ("解析状态" IN ('pending','done','failed')),
+  "采集时间" TEXT NOT NULL,
+  "上传用户编号" TEXT,
+  UNIQUE ("来源","账期","所属类型","所属编号","哈希")
+);
+CREATE TABLE "采集数据表" (
+  "序号" INTEGER PRIMARY KEY AUTOINCREMENT,
+  "采集项编号" TEXT NOT NULL UNIQUE,
+  "表名" TEXT NOT NULL UNIQUE,
+  "标题" TEXT NOT NULL,
+  "更新时间" TEXT NOT NULL
+);
+CREATE TABLE "采集数据表列" (
+  "采集项编号" TEXT NOT NULL,
+  "列序号" INTEGER NOT NULL,
+  "原始表头" TEXT NOT NULL,
+  "物理列名" TEXT NOT NULL,
+  "类型提示" TEXT NOT NULL DEFAULT '文本',
+  PRIMARY KEY ("采集项编号","列序号"),
+  UNIQUE ("采集项编号","物理列名")
+);
+CREATE TABLE "支付宝账单账号映射" (
+  "数据集编号" TEXT NOT NULL,
+  "账号编号" TEXT NOT NULL,
+  "账号名称" TEXT NOT NULL,
+  "更新时间" TEXT NOT NULL,
+  PRIMARY KEY ("数据集编号","账号编号")
+);
+CREATE TABLE "手工支付宝匹配" (
+  "编号" TEXT PRIMARY KEY,
+  "账期" TEXT NOT NULL,
+  "账号编号" TEXT NOT NULL,
+  "账务流水号" TEXT NOT NULL,
+  "差额原因" TEXT NOT NULL DEFAULT '',
+  "创建人编号" TEXT,
+  "创建时间" TEXT NOT NULL,
+  UNIQUE ("账期","账号编号","账务流水号")
+);
+CREATE TABLE "手工支付宝匹配订单" (
+  "匹配编号" TEXT NOT NULL REFERENCES "手工支付宝匹配"("编号") ON DELETE CASCADE,
+  "订单编号" TEXT NOT NULL,
+  PRIMARY KEY ("匹配编号","订单编号")
+);
+CREATE TABLE "手工登记匹配" (
+  "编号" TEXT PRIMARY KEY,
+  "账期" TEXT NOT NULL,
+  "登记行标识" TEXT NOT NULL,
+  "创建人编号" TEXT,
+  "创建时间" TEXT NOT NULL,
+  UNIQUE ("账期","登记行标识")
+);
+CREATE TABLE "手工登记匹配订单" (
+  "匹配编号" TEXT NOT NULL REFERENCES "手工登记匹配"("编号") ON DELETE CASCADE,
+  "订单编号" TEXT NOT NULL,
+  PRIMARY KEY ("匹配编号","订单编号")
+);
+`,
+  },
 ]
