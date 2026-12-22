@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_JST_EXPORT_FIELDS, DEFAULT_JST_EXPORT_FIELDS_TEXT } from '../collection/items/jstExportConfig'
-import { quoteIdent, writeCollectionRows } from '../collection/tables'
 import { MIGRATIONS } from './schema'
 import { migrate, openDatabase, transaction } from './database'
+
+function quoteIdent(name: string): string {
+  return '"' + name.replace(/"/g, '""') + '"'
+}
 
 describe('database', () => {
   it('applies migrations idempotently and creates the current tables', () => {
@@ -101,22 +104,6 @@ describe('database', () => {
       store: '联调店',
       income: 99.5,
     })
-
-    const next = writeCollectionRows(db, {
-      itemId: 'jst-orders',
-      tableName: 'jst_orders_data',
-      title: '聚水潭订单明细',
-      rawFileId: 'rf-2',
-      accountId: 'acc-1',
-      period: '2026-12',
-      rows: [{ 内部订单号: 2450999, 店铺名称: '新店' }],
-      now: '2026-12-19T00:00:00.000Z',
-    })
-    expect(next.columns).toEqual([...DEFAULT_JST_EXPORT_FIELDS])
-    const afterColumns = (
-      db.prepare(`PRAGMA table_info("jst_orders_data")`).all() as { name: string }[]
-    ).map((row) => row.name)
-    expect(afterColumns).toEqual(physicalColumns)
   })
 
   it('filters legacy metadata columns even when the Jushuitan data table does not exist yet', () => {

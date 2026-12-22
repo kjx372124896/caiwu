@@ -1,7 +1,7 @@
 # 统计项 `store-sales-expense`：每店月度销售额与支出
 
 本目录存放统计项实现及口径说明。`store-sales-expense`（`storeSalesExpense.ts`）经 `items/index.ts` 的 `BUILTIN_STAT_ITEMS` 导出，
-在服务端基于 PostgreSQL 动态数据表 `聚水潭订单明细` 计算，返回结果后由桌面端写入本机 SQLite 的统计运行/结果/异常。
+在本地 SQLite 中基于动态数据表 `聚水潭订单明细` 计算，结果由统计运行器写入本机 `statistics_runs` / `statistics_results` / `statistics_exceptions`。
 
 ## 数据来源
 
@@ -19,7 +19,7 @@
 | `salesColumn` | 销售额列 | `卖家实收` | 计入销售额的金额列 |
 | `expenseColumn` | 支出列 | 空字符串 | 计入支出的金额列；留空表示支出恒为 0 |
 
-运行时用服务端 `采集数据表列` 把上述原始表头解析成物理列名。
+运行时用本机 `采集数据表列` 把上述原始表头解析成物理列名。
 
 ## 计算口径
 
@@ -46,4 +46,4 @@
 - 订单数按 `内部订单号` 去重；如应按行数或子订单编号统计，调整 `orderCount` 计算。
 - 店铺名按去首尾空格后的精确匹配；如需店铺别名映射再扩展。
 - 调整位置：修改 `storeSalesExpense.ts` 中的参数默认值/SQL/金额与异常逻辑，并同步更新 `storeSalesExpense.test.ts` 和本说明。
-- 验证：`npm test -- src/core/statistics/items/storeSalesExpense.test.ts`（需要 PostgreSQL，先 `npm run db:up`）。
+- 验证：`npm test -- src/core/statistics/items/storeSalesExpense.test.ts`（使用内存 SQLite，无需外部服务）。

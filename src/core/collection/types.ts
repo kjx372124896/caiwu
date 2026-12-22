@@ -43,7 +43,7 @@ export interface CollectionItem {
   categoryHint: string
   paramFields: ParamField[]
   paramsSchema: ZodType
-  /** Physical PostgreSQL table that stores raw JSON rows for this item (Chinese table name). */
+  /** Physical local SQLite table that stores parsed rows for this item (Chinese table name). */
   tableName: string
   tableTitle: string
   /** Optional fixed business columns that must exist even when a run has zero rows. */

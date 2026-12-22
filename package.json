@@ -9,20 +9,12 @@
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "db:up": "docker compose -p taobao-workbench up -d postgres",
-    "server:dev": "tsx src/server/index.ts",
-    "server:start": "tsx src/server/index.ts",
-    "server:user": "tsx src/server/cli/user.ts",
-    "import:sqlite": "tsx scripts/import-sqlite.ts"
+    "typecheck": "tsc --noEmit"
   },
   "license": "ISC",
   "dependencies": {
-    "@fastify/multipart": "^10.1.10",
     "exceljs": "^4.4.0",
-    "fastify": "^5.12.10",
     "jszip": "^3.10.1",
-    "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "^4.6.7"
@@ -32,7 +24,6 @@
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.15",
     "@types/node": "^24.19.5",
-    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
@@ -40,7 +31,6 @@
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "jsdom": "^31.3.0",
-    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
