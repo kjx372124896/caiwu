@@ -25,7 +25,7 @@ function quoteIdent(name: string): string {
 }
 
 function requireQueryable(db: StatContext['db']): StatQueryable {
-  if (!('queryRows' in db)) throw new Error('统计项需要 PostgreSQL 查询接口')
+  if (!('queryRows' in db)) throw new Error('统计项需要查询接口')
   return db
 }
 
@@ -83,7 +83,7 @@ export const storeSalesExpenseItem: StatItem<StoreSalesExpenseParams> = {
     const expenseColumn = params.expenseColumn.trim()
 
     const metaRows = await queryable.queryRows<{ 表名: string }>(
-      `SELECT "表名" FROM "采集数据表" WHERE "采集项编号" = $1`,
+      `SELECT "表名" FROM "采集数据表" WHERE "采集项编号" = ?`,
       [ITEM_ID],
     )
     if (metaRows.length === 0) {
@@ -92,7 +92,7 @@ export const storeSalesExpenseItem: StatItem<StoreSalesExpenseParams> = {
     const tableName = metaRows[0].表名
     const colRows = await queryable.queryRows<{ 原始表头: string; 物理列名: string }>(
       `SELECT "原始表头","物理列名" FROM "采集数据表列"
-        WHERE "采集项编号" = $1 ORDER BY "列序号"`,
+        WHERE "采集项编号" = ? ORDER BY "列序号"`,
       [ITEM_ID],
     )
     const physical = new Map(colRows.map((row) => [row.原始表头, row.物理列名]))
@@ -109,7 +109,7 @@ export const storeSalesExpenseItem: StatItem<StoreSalesExpenseParams> = {
 
     const expenseSelect =
       expensePhys === null
-        ? `NULL::text AS expense_amount`
+        ? `NULL AS expense_amount`
         : `t.${quoteIdent(expensePhys)} AS expense_amount`
     const rows = await queryable.queryRows<OrderRow>(
       `SELECT t."行序号" AS row_no,
@@ -119,7 +119,7 @@ export const storeSalesExpenseItem: StatItem<StoreSalesExpenseParams> = {
               ${expenseSelect}
          FROM ${quoteIdent(tableName)} t
          JOIN "原始文件" rf ON rf."编号" = t."原始文件编号"
-        WHERE rf."是否当前" = true AND rf."账期" = $1
+        WHERE rf."是否当前" = true AND rf."账期" = ?
         ORDER BY t."行序号"`,
       [ctx.period],
     )
