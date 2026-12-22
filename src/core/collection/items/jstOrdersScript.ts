@@ -251,10 +251,23 @@ const stepFn = async (arg) => {
       }
       const out = [];
       const seen = new Set();
+      // 特殊字段（如「订单退款金额」= #refund）没有类名，只能按已知控件 id 识别。
+      const specialIds = [
+        'refund',
+        'gj_lid',
+        'cost_price',
+        'short_name',
+        'multi_short_name',
+        'sku_code',
+        'aftersaleitemsplitcombine',
+        'cb_sign_time',
+      ];
       for (const cb of nodes) {
         const cls = String(cb.className || '');
         const val = String(cb.value || '').trim();
         if (!val) continue;
+        const id = String(cb.id || '');
+        const special = specialIds.indexOf(id) >= 0;
         const tokens = cls.split(/\\s+/);
         let fieldClass = false;
         for (const tok of tokens) {
@@ -263,7 +276,7 @@ const stepFn = async (arg) => {
             break;
           }
         }
-        if (!fieldClass) continue;
+        if (!fieldClass && !special) continue;
         if (seen.has(cb)) continue;
         seen.add(cb);
         out.push(cb);
@@ -387,7 +400,17 @@ const stepFn = async (arg) => {
       } catch (err) {}
     }
     const sortWin = sortDoc.defaultView || null;
-    if (sortWin && typeof sortWin.InitShowSortSetting === 'function') {
+    const hasInitSort = !!(sortWin && typeof sortWin.InitShowSortSetting === 'function');
+    // InitShowSortSetting 只追加行不清空旧行；重复调用会产生两套同样的 tr.lb，
+    // 保存顺序时后一套重复行会覆盖前一套，导致保存后的字段顺序与期望不一致。
+    if (hasInitSort && sortContainer) {
+      try {
+        for (const oldRow of Array.from(sortContainer.querySelectorAll('tr.lb'))) {
+          if (oldRow.parentNode) oldRow.parentNode.removeChild(oldRow);
+        }
+      } catch (err) {}
+    }
+    if (hasInitSort) {
       // 用页面自身逻辑按当前勾选集合重建右侧表头排序列表（自定义字段清单时也会新增/移除行）
       try {
         sortWin.InitShowSortSetting();

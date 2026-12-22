@@ -185,6 +185,24 @@ export function namesFromFldMaps(rv: unknown): string[] {
       if (name) names.push(name)
     }
   }
+  // 特殊字段（如「订单退款金额」对应的 #refund）不在 FldMaps 的字符串分组里，
+  // 而是以布尔开关返回；这些开关为 true 时同样视为已勾选字段。
+  const specialFlags: Record<string, string> = {
+    refund: '订单退款金额',
+    gj_lid: '国际物流公司及单号',
+    costprice: '成本价',
+    isshortname: '简称',
+    ismultishortname: '多简称',
+    isskucode: '国标码',
+    issplitcombine: '拆分组合商品成单品',
+    cb_sign_time: '物流签收时间',
+  }
+  for (const flag of Object.keys(specialFlags)) {
+    const value = maps[flag]
+    if (value === true || value === 'true' || value === 1 || value === '1') {
+      names.push(specialFlags[flag])
+    }
+  }
   return names
 }
 

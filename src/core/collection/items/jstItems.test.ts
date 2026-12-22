@@ -853,6 +853,48 @@ describe('jstOrdersPure helpers', () => {
     expect(namesFromFldMaps(null)).toEqual([])
   })
 
+  it('includes checked special fields from FldMaps boolean flags', () => {
+    expect(
+      namesFromFldMaps({
+        FldMaps: {
+          order: 'order_id 内部订单号',
+          orderitem: 'oi_id 子订单编号;order1item.refund_status 退款状态',
+          refund: true,
+          gj_lid: false,
+          costprice: false,
+        },
+      }),
+    ).toEqual(['内部订单号', '子订单编号', '退款状态', '订单退款金额'])
+    expect(
+      namesFromFldMaps({
+        FldMaps: { order: 'order_id 内部订单号', refund: false, gj_lid: true },
+      }),
+    ).toEqual(['内部订单号', '国际物流公司及单号'])
+  })
+
+  it('verifies the special order refund amount field through the refund flag', () => {
+    const rv = {
+      FldMaps: { order: 'order_id 内部订单号', refund: true },
+      FldSorts: { 内部订单号: 1, 订单退款金额: 2 },
+    }
+    expect(checkFldMaps(rv, ['内部订单号', '订单退款金额'])).toMatchObject({
+      ok: true,
+      error: '',
+      notChecked: [],
+      extra: [],
+    })
+    expect(
+      checkFldMaps(
+        { FldMaps: { order: 'order_id 内部订单号', refund: false }, FldSorts: { 内部订单号: 1 } },
+        ['内部订单号', '订单退款金额'],
+      ),
+    ).toMatchObject({
+      ok: false,
+      notChecked: ['订单退款金额'],
+      error: '未勾选字段：订单退款金额',
+    })
+  })
+
   it('compares checked fields and reports missing, extra and out-of-order fields', () => {
     const fields = ['内部订单号', '店铺名称', '数量']
     expect(

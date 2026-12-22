@@ -2608,8 +2608,8 @@ body {
 }
 
 /* 财务统计 · 采购对账 */
-.recon-page {
-  max-width: 1500px;
+.pr-page {
+  max-width: 1600px;
   width: 100%;
 }
 
@@ -2655,280 +2655,431 @@ body {
   font-weight: 600;
 }
 
-.recon-error {
+.pr-error {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
 }
 
-.recon-error button,
-.recon-refresh,
-.recon-pagination button {
-  padding: 7px 14px;
-  border: 1px solid #cfd4da;
+.pr-error button {
+  padding: 4px 12px;
+  border: 1px solid #d0d7de;
   border-radius: 6px;
   background: #ffffff;
-  color: #1f2328;
-  font-size: 13px;
   cursor: pointer;
 }
 
-.recon-error button:hover,
-.recon-refresh:hover,
-.recon-pagination button:hover:not(:disabled) {
-  background: #f0f2f4;
+.pr-placeholder {
+  padding: 24px;
+  text-align: center;
+  color: #57606a;
 }
 
-.recon-refresh {
-  border-color: #1a56db;
-  background: #1a56db;
-  color: #ffffff;
+.pr-toolbar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.recon-refresh:hover {
-  background: #1648b8;
-}
-
-.recon-toolbar-card {
-  padding: 12px 16px;
-}
-
-.recon-toolbar {
+.pr-toolbar {
   display: flex;
   align-items: flex-end;
   gap: 12px;
   flex-wrap: wrap;
 }
 
-.recon-field {
+.pr-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  font-size: 13px;
   color: #57606a;
-  font-size: 12px;
 }
 
-.recon-field select,
-.recon-field input {
-  min-width: 130px;
+.pr-field select,
+.pr-field input,
+.pr-field textarea {
   padding: 6px 10px;
-  border: 1px solid #cfd4da;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  font-size: 13px;
+  background: #ffffff;
+  color: #1f2328;
+}
+
+.pr-search-field {
+  flex: 1;
+  min-width: 200px;
+}
+
+.pr-refresh {
+  padding: 6px 16px;
+  border: 1px solid #d0d7de;
   border-radius: 6px;
   background: #ffffff;
   color: #1f2328;
+  cursor: pointer;
+}
+
+.pr-refresh:hover {
+  background: #f0f2f4;
+}
+
+.pr-view-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-top: 1px solid #eef0f2;
+  padding-top: 10px;
+}
+
+.pr-view-tab {
+  padding: 6px 14px;
+  border: 1px solid #d0d7de;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #57606a;
   font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
 }
 
-.recon-search-field input {
-  min-width: 190px;
+.pr-view-tab:hover {
+  background: #f0f2f4;
 }
 
-.recon-warnings {
+.pr-view-tab.active {
+  border-color: #1a56db;
+  background: #eaf1ff;
+  color: #1a56db;
+  font-weight: 600;
+}
+
+.pr-warnings {
   padding: 10px 14px;
-  border: 1px solid #f5d38a;
+  border: 1px solid #f0c36d;
   border-radius: 8px;
   background: #fff8e6;
-  color: #8a5a00;
+  color: #7a4d00;
   font-size: 13px;
 }
 
-.recon-warnings ul {
+.pr-warnings ul {
   margin: 0;
   padding-left: 18px;
 }
 
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(150px, 1fr));
-  gap: 12px;
+.pr-stale {
+  margin: 0;
+  padding: 8px 14px;
+  border: 1px solid #d0d7de;
+  border-radius: 8px;
+  background: #f6f8fa;
+  color: #57606a;
+  font-size: 13px;
 }
 
-.metric-card {
+.pr-view {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 14px;
-  border: 1px solid #e2e5e9;
-  border-radius: 8px;
-  background: #ffffff;
+  gap: 12px;
+  min-height: 0;
 }
 
-.metric-label {
-  color: #57606a;
-  font-size: 12px;
+.pr-filters {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
-.metric-value {
-  color: #1f2328;
-  font-size: 20px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.2;
+.pr-table-wrap {
+  height: calc(100vh - 320px);
+  min-height: 360px;
+  overflow: auto;
+  border: 1px solid #eef0f2;
+  border-radius: 6px;
 }
 
-.metric-sub {
-  color: #57606a;
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.recon-placeholder {
-  align-items: center;
-  padding: 48px 16px;
-  color: #57606a;
-}
-
-.recon-section h3 {
-  margin: 0;
-}
-
-.table-scroll {
+.pr-table {
   width: 100%;
-  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 13px;
 }
 
-.recon-order-table th,
-.recon-order-table td,
-.recon-store-table th,
-.recon-store-table td {
+.pr-table th,
+.pr-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid #eef0f2;
+  text-align: left;
+  vertical-align: top;
   white-space: nowrap;
 }
 
-.recon-order-table .num,
-.recon-store-table .num,
-.recon-section .num {
+.pr-table th {
+  color: #57606a;
+  font-weight: 600;
+  background: #fafbfc;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.pr-table tbody tr:hover {
+  background: #f6f8fa;
+}
+
+.pr-table .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
-.recon-order-table .mono {
-  font-family: Consolas, 'Courier New', monospace;
+.pr-table .mono,
+.pr-table .pr-sub {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 12px;
 }
 
-.recon-order-row:hover {
-  background: #fafbfc;
+.pr-table .pr-sub {
+  margin-top: 2px;
+  color: #8c959f;
 }
 
-.recon-status-cell {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 110px;
+.pr-status {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 20px;
+  border: 1px solid transparent;
 }
 
-.badge-success {
+.pr-status-matched {
   background: #e6f4ea;
-  color: #1e7e34;
+  color: #1a7f37;
+  border-color: #b7e1c2;
 }
 
-.badge-danger {
-  background: #fdecea;
-  color: #c5221f;
+.pr-status-manual {
+  background: #eaf1ff;
+  color: #1a56db;
+  border-color: #b6cdfb;
 }
 
-.badge-warn {
-  background: #fff4d6;
-  color: #8a5a00;
+.pr-status-unmatched,
+.pr-status-unregistered {
+  background: #fff1e5;
+  color: #bc4c00;
+  border-color: #f5c9a3;
 }
 
-.recon-expanded-row > td {
-  padding: 0;
-  background: #fafbfc;
+.pr-status-cross_month_refund {
+  background: #f3e8ff;
+  color: #6639ba;
+  border-color: #d8b9f7;
 }
 
-.recon-expanded {
-  display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  gap: 16px;
-  padding: 14px 16px;
+.pr-status-excluded,
+.pr-status-no_payment {
+  background: #f0f2f4;
+  color: #57606a;
+  border-color: #d8dee4;
 }
 
-.recon-expanded > div {
+.pr-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #fff1e5;
+  color: #bc4c00;
+  border: 1px solid #f5c9a3;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.pr-reason {
+  margin-top: 4px;
+  color: #8c959f;
+  font-size: 12px;
+  white-space: normal;
+}
+
+.pr-hint {
+  margin-top: 4px;
+  color: #bc4c00;
+  font-size: 12px;
+  white-space: normal;
+  max-width: 260px;
+}
+
+.pr-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.pr-actions button {
+  padding: 3px 10px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1f2328;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pr-actions button:hover {
+  background: #f0f2f4;
+}
+
+.pr-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(31, 35, 40, 0.35);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.pr-drawer {
+  width: min(720px, 100%);
+  height: 100%;
+  background: #ffffff;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  overflow-x: auto;
+  box-shadow: -8px 0 24px rgba(31, 35, 40, 0.16);
 }
 
-.recon-expanded h4 {
-  margin: 0;
-  color: #1f2328;
-  font-size: 13px;
-}
-
-.recon-pagination {
+.pr-drawer-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid #eef0f2;
+}
+
+.pr-drawer-head h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.pr-drawer-head button {
+  border: none;
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  color: #57606a;
+  cursor: pointer;
+}
+
+.pr-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pr-candidate-search {
+  padding: 8px 10px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.pr-candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pr-candidate {
+  display: grid;
+  grid-template-columns: 20px 1.4fr 1.4fr 1.1fr 0.8fr 0.9fr;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid #e2e5e9;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pr-candidate:hover {
+  background: #f6f8fa;
+}
+
+.pr-candidate .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pr-candidate .pr-candidate-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-drawer-summary {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f6f8fa;
+  font-size: 13px;
+}
+
+.pr-drawer-summary p {
+  margin: 0;
+}
+
+.pr-diff {
+  color: #bc4c00;
+}
+
+.pr-reason-field textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+
+.pr-drawer-error {
+  margin: 0;
+  color: #b42318;
+  font-size: 13px;
+}
+
+.pr-drawer-foot {
+  display: flex;
   justify-content: flex-end;
   gap: 10px;
-  color: #57606a;
-  font-size: 13px;
+  padding: 12px 18px;
+  border-top: 1px solid #eef0f2;
 }
 
-.recon-pagination button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.recon-unregistered-row td {
-  background: #fafbfc;
-  color: #57606a;
-}
-
-.recon-candidate-list {
-  margin: 0;
-  padding-left: 16px;
-  white-space: normal;
-  font-size: 12px;
-}
-
-.recon-transfers summary {
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 600;
+.pr-drawer-foot button {
+  padding: 7px 16px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  background: #ffffff;
   color: #1f2328;
+  cursor: pointer;
 }
 
-.recon-transfers[open] summary {
-  margin-bottom: 10px;
+.pr-drawer-foot .pr-primary {
+  border-color: #1a56db;
+  background: #1a56db;
+  color: #ffffff;
 }
 
-.recon-expanded .empty-hint,
-.recon-section .empty-hint {
-  margin: 4px 0;
-  font-size: 13px;
-}
-
-@media (max-width: 1200px) {
-  .metric-grid {
-    grid-template-columns: repeat(3, minmax(150px, 1fr));
-  }
+.pr-drawer-foot .pr-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 @media (max-width: 900px) {
-  .recon-expanded {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 620px) {
-  .metric-grid {
-    grid-template-columns: repeat(2, minmax(130px, 1fr));
-  }
-
-  .recon-toolbar {
-    align-items: stretch;
-  }
-
-  .recon-field,
-  .recon-field select,
-  .recon-field input,
-  .recon-search-field input {
-    width: 100%;
-    min-width: 0;
+  .pr-candidate {
+    grid-template-columns: 20px 1fr 1fr;
   }
 }

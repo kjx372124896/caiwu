@@ -1,650 +1,848 @@
 import { describe, expect, it } from 'vitest'
 import {
+  checkAlipayManualMatch,
+  checkRegistrationManualMatch,
   reconcileProcurement,
+  registrationRowKey,
   type ProcurementReconciliationInput,
   type ReconciliationRawRow,
   type ReconciliationSourceInput,
 } from './procurementReconciliation'
 
-function ord(n: number): string {
-  return '5127' + String(n).padStart(15, '0')
+const O1 = '5127000000000000001'
+const O2 = '5127000000000000002'
+const O3 = '5127000000000000003'
+const GA = '5127000000000000011'
+const GB = '5127000000000000012'
+const GC = '5127000000000000021'
+const GD = '5127000000000000022'
+
+function src(rows: ReconciliationRawRow[]): ReconciliationSourceInput {
+  return { tableFound: true, missingColumns: [], rows }
 }
 
-let flowSeq = 0
-
-function alipayRow(overrides: Partial<ReconciliationRawRow> = {}): ReconciliationRawRow {
-  flowSeq += 1
+function alipay(overrides: Partial<ReconciliationRawRow> = {}): ReconciliationRawRow {
   return {
     账号编号: 'acc-1',
     账号名称: '采购一',
-    账务流水号: `flow-${flowSeq}`,
+    账务流水号: null,
     业务流水号: null,
     商户订单号: null,
     商品名称: null,
     发生时间: '2026-11-01 10:00:00',
     '收入金额（+元）': '0.00',
     '支出金额（-元）': '0.00',
-    交易渠道: '支付宝',
     业务类型: '其它',
     备注: null,
     ...overrides,
   }
 }
 
-function alibabaRow(overrides: Partial<ReconciliationRawRow> = {}): ReconciliationRawRow {
+function alibaba(overrides: Partial<ReconciliationRawRow> = {}): ReconciliationRawRow {
   return {
-    订单编号: ord(1),
-    '实付款(元)': '0',
+    订单编号: O1,
+    '实付款(元)': '30',
     订单状态: '交易成功',
-    订单付款时间: null,
-    货品标题: '商品',
+    订单付款时间: '2026-11-01 10:00:02',
+    货品标题: '商品甲',
     ...overrides,
   }
 }
 
-function wpsRow(overrides: Partial<ReconciliationRawRow> = {}): ReconciliationRawRow {
+function reg(overrides: Partial<ReconciliationRawRow> = {}): ReconciliationRawRow {
   return {
-    店铺: '店1',
+    店铺: '店铺A',
     日期: '2026-11-01',
     子订单编号: 'sub-1',
-    采购单号: ord(1),
-    登记采购金额: '0',
+    采购单号: O1,
+    登记采购金额: '30',
     登记退款金额: '',
     ...overrides,
   }
 }
 
-function source(
-  rows: ReconciliationRawRow[] = [],
-  extra: Partial<ReconciliationSourceInput> = {},
-): ReconciliationSourceInput {
-  return { tableFound: true, missingColumns: [], rows, ...extra }
-}
-
-function input(parts: {
+function build(parts: {
   alipay?: ReconciliationRawRow[]
   alibaba?: ReconciliationRawRow[]
-  wps?: ReconciliationRawRow[]
-  alipaySource?: Partial<ReconciliationSourceInput>
-  alibabaSource?: Partial<ReconciliationSourceInput>
-  wpsSource?: Partial<ReconciliationSourceInput>
+  registration?: ReconciliationRawRow[]
 }): ProcurementReconciliationInput {
   return {
     period: '2026-11',
-    procurementAlipay: source(parts.alipay ?? [], parts.alipaySource),
-    alibabaOrders: source(parts.alibaba ?? [], parts.alibabaSource),
-    purchaseRegistration: source(parts.wps ?? [], parts.wpsSource),
+    procurementAlipay: src(parts.alipay ?? []),
+    alibabaOrders: src(parts.alibaba ?? []),
+    purchaseRegistration: src(parts.registration ?? []),
   }
 }
 
-function order(result: ReturnType<typeof reconcileProcurement>, orderNo: string) {
-  const row = result.orders.find((candidate) => candidate.orderNo === orderNo)
-  if (!row) throw new Error(`missing order ${orderNo}`)
-  return row
-}
-
-function issueCodes(row: { issues: Array<{ code: string }> }): string[] {
-  return row.issues.map((issue) => issue.code)
-}
-
-describe('reconcileProcurement', () => {
-  it('deduplicates Alibaba SKU rows and matches direct Alipay payment/refund', () => {
-    const A = ord(1)
+describe('reconcileProcurement — 支付宝直连与退款', () => {
+  it('matches T50060NP expense and refund to the same order and derives stores from registration', () => {
     const result = reconcileProcurement(
-      input({
-        alibaba: [
-          alibabaRow({
-            订单编号: A,
-            '实付款(元)': '16.5',
-            订单付款时间: '2026-11-01 10:00:05',
-            货品标题: '商品甲',
+      build({
+        alibaba: [alibaba({ '实付款(元)': '66.80', 订单付款时间: '2026-11-01 12:00:02' })],
+        registration: [reg({ 采购单号: O1, 登记采购金额: '66.80' })],
+        alipay: [
+          alipay({
+            账务流水号: 'f1',
+            商户订单号: `T50060NP${O1}`,
+            '支出金额（-元）': '-66.80',
+            发生时间: '2026-11-01 12:00:04',
           }),
-          alibabaRow({
-            订单编号: A,
-            '实付款(元)': '16.5',
-            订单付款时间: '2026-11-01 10:00:05',
-            货品标题: '商品乙',
+          alipay({
+            账务流水号: 'f2',
+            商户订单号: `T50060NP${O1}`,
+            '收入金额（+元）': '10.00',
+            发生时间: '2026-11-01 13:00:00',
           }),
         ],
+      }),
+    )
+
+    expect(result.alipayRows).toHaveLength(2)
+    for (const row of result.alipayRows) {
+      expect(row.status).toBe('matched')
+      expect(row.matchedOrderNos).toEqual([O1])
+      expect(row.stores).toEqual(['店铺A'])
+      expect(row.differenceReason).toBeNull()
+    }
+    const expense = result.alipayRows.find((r) => r.direction === 'expense')!
+    expect(expense.amountCents).toBe(6680)
+    const income = result.alipayRows.find((r) => r.direction === 'income')!
+    expect(income.amountCents).toBe(1000)
+
+    expect(result.orderAlipayRows).toHaveLength(1)
+    const order = result.orderAlipayRows[0]
+    expect(order.orderNo).toBe(O1)
+    expect(order.status).toBe('matched')
+    expect(order.matchSource).toBe('auto')
+    expect(order.amountCents).toBe(6680)
+    expect(order.stores).toEqual(['店铺A'])
+    expect(order.inAlibaba).toBe(true)
+    expect(order.flows).toHaveLength(2)
+    expect(order.flows.map((f) => f.direction).sort()).toEqual(['expense', 'income'])
+
+    expect(result.orderRegistrationRows).toHaveLength(1)
+    expect(result.orderRegistrationRows[0]).toMatchObject({
+      orderNo: O1,
+      status: 'matched',
+      stores: ['店铺A'],
+      registeredPurchaseCents: 6680,
+      registeredRefundCents: 0,
+    })
+  })
+})
+
+describe('reconcileProcurement — 在线支付批量付款', () => {
+  it('matches a unique exact-sum subset of orders within the time window', () => {
+    const result = reconcileProcurement(
+      build({
+        alibaba: [
+          alibaba({ 订单编号: O1, '实付款(元)': '30', 订单付款时间: '2026-11-01 10:00:02' }),
+          alibaba({ 订单编号: O2, '实付款(元)': '15', 订单付款时间: '2026-11-01 10:00:03' }),
+        ],
         alipay: [
-          alipayRow({
-            商户订单号: `T50060NP${A}`,
-            '支出金额（-元）': '-16.50',
-            发生时间: '2026-11-01 10:00:06',
+          alipay({
+            账务流水号: 'b1',
+            业务类型: '在线支付',
+            '支出金额（-元）': '-45.00',
+            发生时间: '2026-11-01 10:00:00',
           }),
-          alipayRow({
-            商户订单号: `T50060NP${A}`,
+        ],
+      }),
+    )
+
+    expect(result.alipayRows[0].status).toBe('matched')
+    expect(result.alipayRows[0].matchedOrderNos).toEqual([O1, O2].sort())
+    const byNo = new Map(result.orderAlipayRows.map((r) => [r.orderNo, r]))
+    expect(byNo.get(O1)?.status).toBe('matched')
+    expect(byNo.get(O2)?.status).toBe('matched')
+    expect(byNo.get(O1)?.flows[0].amountCents).toBe(4500)
+  })
+
+  it('leaves the payment unmatched when the sum differs by one cent', () => {
+    const result = reconcileProcurement(
+      build({
+        alibaba: [
+          alibaba({ 订单编号: O1, '实付款(元)': '30', 订单付款时间: '2026-11-01 10:00:02' }),
+          alibaba({ 订单编号: O2, '实付款(元)': '15', 订单付款时间: '2026-11-01 10:00:03' }),
+        ],
+        alipay: [
+          alipay({
+            账务流水号: 'b1',
+            业务类型: '在线支付',
+            '支出金额（-元）': '-45.01',
+            发生时间: '2026-11-01 10:00:00',
+          }),
+        ],
+      }),
+    )
+
+    expect(result.alipayRows[0].status).toBe('unmatched')
+    expect(result.alipayRows[0].matchedOrderNos).toEqual([])
+    expect(result.orderAlipayRows.map((r) => r.status)).toEqual(['unmatched', 'unmatched'])
+  })
+
+  it('does not use orders outside the ±10s window', () => {
+    const result = reconcileProcurement(
+      build({
+        alibaba: [
+          alibaba({ 订单编号: O1, '实付款(元)': '30', 订单付款时间: '2026-11-01 10:01:30' }),
+        ],
+        alipay: [
+          alipay({
+            账务流水号: 'b1',
+            业务类型: '在线支付',
+            '支出金额（-元）': '-30.00',
+            发生时间: '2026-11-01 10:00:00',
+          }),
+        ],
+      }),
+    )
+
+    expect(result.alipayRows[0].status).toBe('unmatched')
+    expect(result.orderAlipayRows[0].status).toBe('unmatched')
+  })
+
+  it('rejects both payments when two accounts have overlapping unique solutions', () => {
+    const result = reconcileProcurement(
+      build({
+        alibaba: [alibaba({ 订单编号: O1, '实付款(元)': '30', 订单付款时间: '2026-11-01 10:00:02' })],
+        alipay: [
+          alipay({
+            账号编号: 'acc-1',
+            账号名称: '采购一',
+            账务流水号: 'b1',
+            业务类型: '在线支付',
+            '支出金额（-元）': '-30.00',
+            发生时间: '2026-11-01 10:00:00',
+          }),
+          alipay({
+            账号编号: 'acc-2',
+            账号名称: '采购二',
+            账务流水号: 'b2',
+            业务类型: '在线支付',
+            '支出金额（-元）': '-30.00',
+            发生时间: '2026-11-01 10:00:01',
+          }),
+        ],
+      }),
+    )
+
+    expect(result.alipayRows.map((r) => r.status)).toEqual(['unmatched', 'unmatched'])
+  })
+})
+
+describe('reconcileProcurement — 跨月退款与转账', () => {
+  it('classifies unmatched income as cross-month refund and transfers as excluded', () => {
+    const result = reconcileProcurement(
+      build({
+        alipay: [
+          alipay({
+            账务流水号: 'r1',
+            商品名称: '商品X',
+            '收入金额（+元）': '10.80',
+            业务类型: '其它',
+            发生时间: '2026-11-03 10:00:00',
+          }),
+          alipay({
+            账务流水号: 'r2',
+            商户订单号: `T50060NP${O3}`,
+            '收入金额（+元）': '11.00',
+            发生时间: '2026-11-02 10:00:00',
+          }),
+          alipay({ 账务流水号: 't1', '支出金额（-元）': '-500.00', 备注: '转账给张三' }),
+          alipay({ 账务流水号: 't2', '支出金额（-元）': '-100.00', 业务类型: '其它' }),
+        ],
+      }),
+    )
+
+    const byNo = new Map(result.alipayRows.map((r) => [r.transactionNo, r]))
+    expect(byNo.get('r1')?.status).toBe('cross_month_refund')
+    expect(byNo.get('r2')?.status).toBe('cross_month_refund')
+    expect(byNo.get('t1')?.status).toBe('excluded')
+    expect(byNo.get('t2')?.status).toBe('excluded')
+    expect(result.orderAlipayRows).toEqual([])
+  })
+
+  it('creates a virtual order for a missing T50060NP expense but not for a refund-only reference', () => {
+    const result = reconcileProcurement(
+      build({
+        alipay: [
+          alipay({
+            账务流水号: 'p1',
+            商户订单号: `T50060NP${O2}`,
+            '支出金额（-元）': '-20.00',
+            发生时间: '2026-11-01 10:00:00',
+          }),
+          alipay({
+            账务流水号: 'r1',
+            商户订单号: `T50060NP${O3}`,
             '收入金额（+元）': '5.00',
+            发生时间: '2026-11-01 11:00:00',
+          }),
+        ],
+      }),
+    )
+
+    expect(result.orderAlipayRows).toHaveLength(1)
+    const virtualOrder = result.orderAlipayRows[0]
+    expect(virtualOrder).toMatchObject({
+      orderNo: O2,
+      inAlibaba: false,
+      amountCents: null,
+      title: '',
+      status: 'matched',
+    })
+    expect(result.orderRegistrationRows[0]).toMatchObject({ orderNo: O2, status: 'unregistered' })
+    expect(result.alipayRows.find((r) => r.transactionNo === 'r1')?.status).toBe('cross_month_refund')
+  })
+})
+
+describe('reconcileProcurement — 1688 订单视图', () => {
+  it('dedupes SKU rows, merges titles and classifies payment statuses', () => {
+    const result = reconcileProcurement(
+      build({
+        alibaba: [
+          alibaba({ 订单编号: O1, '实付款(元)': '30', 货品标题: '商品甲' }),
+          alibaba({ 订单编号: O1, '实付款(元)': '30', 货品标题: '商品乙' }),
+          alibaba({ 订单编号: O2, '实付款(元)': '50', 订单付款时间: null, 货品标题: '未付款' }),
+          alibaba({ 订单编号: O3, '实付款(元)': '0', 货品标题: '零元' }),
+        ],
+      }),
+    )
+
+    expect(result.orderAlipayRows).toHaveLength(3)
+    const byNo = new Map(result.orderAlipayRows.map((r) => [r.orderNo, r]))
+    expect(byNo.get(O1)).toMatchObject({
+      amountCents: 3000,
+      title: '商品甲 / 商品乙',
+      status: 'unmatched',
+    })
+    expect(byNo.get(O2)?.status).toBe('no_payment')
+    expect(byNo.get(O3)?.status).toBe('no_payment')
+
+    const regByNo = new Map(result.orderRegistrationRows.map((r) => [r.orderNo, r]))
+    expect(regByNo.get(O1)?.status).toBe('unregistered')
+    expect(regByNo.get(O2)?.status).toBe('no_payment')
+    expect(regByNo.get(O3)?.status).toBe('no_payment')
+  })
+})
+
+describe('reconcileProcurement — 采购登记视图', () => {
+  it('matches single order number directly and marks invalid rows with reasons', () => {
+    const result = reconcileProcurement(
+      build({
+        alibaba: [alibaba({ 订单编号: O1, '实付款(元)': '30' })],
+        registration: [
+          reg({ 采购单号: O1, 登记采购金额: '30' }),
+          reg({
+            子订单编号: 'sub-bad-no',
+            采购单号: 'abc',
+            登记采购金额: '5',
+          }),
+          reg({
+            子订单编号: 'sub-bad-amount',
+            采购单号: O1,
+            登记采购金额: 'abc',
+          }),
+          reg({
+            店铺: '',
+            日期: '',
+            子订单编号: '',
+            采购单号: '',
+            登记采购金额: '',
+            登记退款金额: '',
+          }),
+        ],
+      }),
+    )
+
+    expect(result.registrationRows).toHaveLength(3)
+    const direct = result.registrationRows.find((r) => r.subOrderNo === 'sub-1')!
+    expect(direct.status).toBe('matched')
+    expect(direct.matchSource).toBe('auto')
+    expect(direct.matchedOrderNos).toEqual([O1])
+    const badNo = result.registrationRows.find((r) => r.subOrderNo === 'sub-bad-no')!
+    expect(badNo.status).toBe('unmatched')
+    expect(badNo.unmatchedReason).toBe('无有效采购单号')
+    const badAmount = result.registrationRows.find((r) => r.subOrderNo === 'sub-bad-amount')!
+    expect(badAmount.status).toBe('unmatched')
+    expect(badAmount.unmatchedReason).toBe('登记金额无法解析')
+  })
+
+  it('resolves a multi-order registration group only when the bijection is unique', () => {
+    const result = reconcileProcurement(
+      build({
+        alibaba: [
+          alibaba({ 订单编号: GA, '实付款(元)': '66.80' }),
+          alibaba({ 订单编号: GB, '实付款(元)': '26.00' }),
+          alibaba({ 订单编号: GC, '实付款(元)': '10.00' }),
+          alibaba({ 订单编号: GD, '实付款(元)': '20.00' }),
+        ],
+        alipay: [
+          alipay({
+            账务流水号: 'p-ga',
+            商户订单号: `T50060NP${GA}`,
+            '支出金额（-元）': '-66.80',
+          }),
+          alipay({
+            账务流水号: 'p-gb',
+            商户订单号: `T50060NP${GB}`,
+            '支出金额（-元）': '-26.00',
+          }),
+          alipay({
+            账务流水号: 'p-gc',
+            商户订单号: `T50060NP${GC}`,
+            '支出金额（-元）': '-10.00',
+          }),
+          alipay({
+            账务流水号: 'p-gd',
+            商户订单号: `T50060NP${GD}`,
+            '支出金额（-元）': '-20.00',
+          }),
+        ],
+        registration: [
+          reg({ 子订单编号: 'ga', 采购单号: `${GA} // ${GB}`, 登记采购金额: '66.80' }),
+          reg({ 子订单编号: 'gb', 采购单号: `${GB} // ${GA}`, 登记采购金额: '26.00' }),
+          reg({ 子订单编号: 'gc', 采购单号: `${GC} // ${GD}`, 登记采购金额: '999' }),
+          reg({ 子订单编号: 'gd', 采购单号: `${GC} // ${GD}`, 登记采购金额: '888' }),
+        ],
+      }),
+    )
+
+    const bySub = new Map(result.registrationRows.map((r) => [r.subOrderNo, r]))
+    expect(bySub.get('ga')).toMatchObject({ status: 'matched', matchedOrderNos: [GA] })
+    expect(bySub.get('gb')).toMatchObject({ status: 'matched', matchedOrderNos: [GB] })
+    expect(bySub.get('gc')).toMatchObject({
+      status: 'unmatched',
+      unmatchedReason: '多单号登记未能唯一匹配',
+    })
+    expect(bySub.get('gd')?.status).toBe('unmatched')
+
+    const regOrders = new Map(result.orderRegistrationRows.map((r) => [r.orderNo, r]))
+    expect(regOrders.get(GA)).toMatchObject({
+      status: 'matched',
+      stores: ['店铺A'],
+      registeredPurchaseCents: 6680,
+    })
+    expect(regOrders.get(GB)).toMatchObject({ status: 'matched', registeredPurchaseCents: 2600 })
+    expect(regOrders.get(GC)?.status).toBe('unregistered')
+  })
+})
+
+it('collapses identical duplicate registration rows with the same fingerprint', () => {
+  const result = reconcileProcurement(
+    build({
+      alibaba: [alibaba({ 订单编号: O1, '实付款(元)': '30' })],
+      alipay: [
+        alipay({
+          账务流水号: 'p1',
+          商户订单号: `T50060NP${O1}`,
+          '支出金额（-元）': '-30.00',
+          发生时间: '2026-11-01 10:00:03',
+        }),
+      ],
+      registration: [reg({ 采购单号: O1, 登记采购金额: '30' }), reg({ 采购单号: O1, 登记采购金额: '30' })],
+    }),
+  )
+  expect(result.registrationRows).toHaveLength(1)
+  expect(result.registrationRows[0].status).toBe('matched')
+  const orderReg = result.orderRegistrationRows.find((row) => row.orderNo === O1)!
+  expect(orderReg.status).toBe('matched')
+  expect(orderReg.registeredPurchaseCents).toBe(3000)
+})
+
+describe('registrationRowKey', () => {
+  it('is stable for whitespace/order differences and changes with content', () => {
+    const base = {
+      storeName: '店铺A',
+      date: '2026-11-01',
+      subOrderNo: 'sub-1',
+      rawPurchaseNo: O1,
+      rawPurchaseAmount: '30',
+      rawRefundAmount: null,
+    }
+    const padded = {
+      rawRefundAmount: null,
+      rawPurchaseAmount: ' 30 ',
+      rawPurchaseNo: ` ${O1} `,
+      subOrderNo: ' sub-1 ',
+      date: '2026-11-01 ',
+      storeName: ' 店铺A',
+    }
+    expect(registrationRowKey(padded)).toBe(registrationRowKey(base))
+    expect(registrationRowKey({ ...base, rawPurchaseAmount: '31' })).not.toBe(registrationRowKey(base))
+  })
+})
+
+describe('reconcileProcurement — 数据源缺失', () => {
+  it('returns warnings and empty views when all three tables are missing', () => {
+    const missing: ReconciliationSourceInput = { tableFound: false, missingColumns: [], rows: [] }
+    const result = reconcileProcurement({
+      period: '2026-11',
+      procurementAlipay: missing,
+      alibabaOrders: missing,
+      purchaseRegistration: missing,
+    })
+    expect(result.warnings).toHaveLength(3)
+    expect(result.alipayRows).toEqual([])
+    expect(result.orderAlipayRows).toEqual([])
+    expect(result.registrationRows).toEqual([])
+    expect(result.orderRegistrationRows).toEqual([])
+    expect(result.staleManualMatches).toBe(0)
+  })
+})
+
+describe('reconcileProcurement — 手工匹配应用', () => {
+  it('applies a manual Alipay match before auto matching and exposes the flow on orders', () => {
+    const result = reconcileProcurement({
+      ...build({
+        alibaba: [
+          alibaba({ 订单编号: O1, '实付款(元)': '30' }),
+          alibaba({ 订单编号: O2, '实付款(元)': '20' }),
+        ],
+        registration: [
+          reg({ 子订单编号: 'r1', 采购单号: O1, 登记采购金额: '30' }),
+          reg({ 子订单编号: 'r2', 店铺: '店铺B', 采购单号: O2, 登记采购金额: '20' }),
+        ],
+        alipay: [
+          alipay({
+            账务流水号: 'f-m',
+            商品名称: '人工匹配商品',
+            '支出金额（-元）': '-40.00',
+            发生时间: '2026-11-05 10:00:00',
+          }),
+        ],
+      }),
+      manualAlipayMatches: [
+        {
+          accountId: 'acc-1',
+          transactionNo: 'f-m',
+          orderNos: [O2, O1],
+          differenceReason: '含运费差异',
+        },
+      ],
+    })
+
+    const flow = result.alipayRows[0]
+    expect(flow).toMatchObject({
+      status: 'manual',
+      matchedOrderNos: [O1, O2],
+      stores: ['店铺A', '店铺B'],
+      differenceReason: '含运费差异',
+    })
+    const ordersByNo = new Map(result.orderAlipayRows.map((r) => [r.orderNo, r]))
+    for (const orderNo of [O1, O2]) {
+      const order = ordersByNo.get(orderNo)!
+      expect(order.status).toBe('manual')
+      expect(order.matchSource).toBe('manual')
+      expect(order.manualMatchKey).toEqual({ accountId: 'acc-1', transactionNo: 'f-m' })
+      expect(order.flows).toHaveLength(1)
+      expect(order.flows[0]).toMatchObject({ direction: 'expense', amountCents: 4000 })
+    }
+    expect(result.staleManualMatches).toBe(0)
+  })
+
+  it('excludes manually claimed orders from online-payment batch candidates', () => {
+    const result = reconcileProcurement({
+      ...build({
+        alibaba: [
+          alibaba({ 订单编号: O1, '实付款(元)': '30', 订单付款时间: '2026-11-01 10:00:02' }),
+          alibaba({ 订单编号: O2, '实付款(元)': '15', 订单付款时间: '2026-11-01 10:00:02' }),
+        ],
+        alipay: [
+          alipay({
+            账务流水号: 'b1',
+            业务类型: '在线支付',
+            '支出金额（-元）': '-15.00',
+            发生时间: '2026-11-01 10:00:00',
+          }),
+          alipay({
+            账务流水号: 'f-m',
+            商品名称: '人工匹配商品',
+            '支出金额（-元）': '-20.00',
             发生时间: '2026-11-02 10:00:00',
           }),
         ],
-        wps: [wpsRow({ 采购单号: A, 登记采购金额: '16.5', 登记退款金额: '4' })],
       }),
-    )
-
-    expect(result.orders).toHaveLength(1)
-    const row = order(result, A)
-    expect(row.alibabaAmountCents).toBe(1650)
-    expect(row.alipayPaidCents).toBe(1650)
-    expect(row.alipayRefundCents).toBe(500)
-    expect(row.registeredNetCents).toBe(1250)
-    expect(row.netDiffCents).toBe(100)
-    expect(issueCodes(row)).toEqual(['refund_diff'])
-    expect(row.status).toBe('abnormal')
-    expect(row.title).toContain('商品甲')
-    expect(row.title).toContain('商品乙')
-  })
-
-  it('matches one online payment to multiple orders across adjacent seconds only when exact subset is unique', () => {
-    const B1 = ord(21)
-    const B2 = ord(22)
-    const B3 = ord(23)
-    const result = reconcileProcurement(
-      input({
-        alipay: [
-          alipayRow({
-            业务类型: '在线支付',
-            '支出金额（-元）': '-100.06',
-            发生时间: '2026-11-02 10:27:59',
-          }),
-        ],
-        alibaba: [
-          alibabaRow({
-            订单编号: B1,
-            '实付款(元)': '72.62',
-            订单付款时间: '2026-11-02 10:28:01',
-          }),
-          alibabaRow({
-            订单编号: B2,
-            '实付款(元)': '27.44',
-            订单付款时间: '2026-11-02 10:28:02',
-          }),
-          alibabaRow({
-            订单编号: B3,
-            '实付款(元)': '99',
-            订单付款时间: '2026-11-02 10:27:40',
-          }),
-        ],
-      }),
-    )
-
-    const b1 = order(result, B1)
-    const b2 = order(result, B2)
-    const b3 = order(result, B3)
-    expect(b1.paymentAccountIds).toEqual(['acc-1'])
-    expect(b1.alipayPaidCents).toBe(7262)
-    expect(b2.paymentAccountIds).toEqual(['acc-1'])
-    expect(b2.alipayPaidCents).toBe(2744)
-    expect(b3.alipayPaidCents).toBe(0)
-    expect(issueCodes(b3)).toContain('alipay_payment_unmatched')
-    expect(result.unmatchedPayments).toEqual([])
-    expect(result.summary.allocatedPaymentCents).toBe(10006)
-  })
-
-  it('leaves an online payment unmatched when amount differs (284.24 vs 268.00)', () => {
-    const C1 = ord(31)
-    const result = reconcileProcurement(
-      input({
-        alipay: [
-          alipayRow({
-            业务类型: '在线支付',
-            '支出金额（-元）': '-284.24',
-            发生时间: '2026-11-12 09:21:07',
-          }),
-        ],
-        alibaba: [
-          alibabaRow({
-            订单编号: C1,
-            '实付款(元)': '268',
-            订单付款时间: '2026-11-12 09:21:09',
-          }),
-        ],
-      }),
-    )
-
-    const c1 = order(result, C1)
-    expect(c1.alipayPaidCents).toBe(0)
-    expect(issueCodes(c1)).toEqual(['alipay_payment_unmatched'])
-    expect(result.unmatchedPayments).toHaveLength(1)
-    const unmatched = result.unmatchedPayments[0]
-    expect(unmatched.reason).toBe('no_exact_subset')
-    expect(unmatched.exactSubsetCount).toBe(0)
-    expect(unmatched.candidateOrders).toEqual([
-      { orderNo: C1, amountCents: 26800, paidTime: '2026-11-12 09:21:09' },
-    ])
-    expect(result.summary.allocatedPaymentCents).toBe(0)
-    expect(result.summary.unallocatedPaymentCents).toBe(28424)
-  })
-
-  it('does not guess when two accounts can match the same payment', () => {
-    const D1 = ord(41)
-    const result = reconcileProcurement(
-      input({
-        alipay: [
-          alipayRow({
-            账号编号: 'acc-1',
-            账号名称: '采购一',
-            业务类型: '在线支付',
-            '支出金额（-元）': '-50.00',
-            发生时间: '2026-11-03 10:00:00',
-          }),
-          alipayRow({
-            账号编号: 'acc-2',
-            账号名称: '采购二',
-            业务类型: '在线支付',
-            '支出金额（-元）': '-50.00',
-            发生时间: '2026-11-03 10:00:00',
-          }),
-        ],
-        alibaba: [
-          alibabaRow({
-            订单编号: D1,
-            '实付款(元)': '50',
-            订单付款时间: '2026-11-03 10:00:02',
-          }),
-        ],
-      }),
-    )
-
-    expect(result.unmatchedPayments).toHaveLength(2)
-    expect(result.unmatchedPayments.map((flow) => flow.reason)).toEqual(['conflict', 'conflict'])
-    expect(result.unmatchedPayments.map((flow) => flow.flow.accountId).sort()).toEqual([
-      'acc-1',
-      'acc-2',
-    ])
-    const d1 = order(result, D1)
-    expect(d1.alipayPaidCents).toBe(0)
-    expect(d1.paymentAccountIds).toEqual([])
-  })
-
-  it('reports ambiguous subsets when multiple order combinations sum to the same amount', () => {
-    const E1 = ord(51)
-    const E2 = ord(52)
-    const E3 = ord(53)
-    const result = reconcileProcurement(
-      input({
-        alipay: [
-          alipayRow({
-            业务类型: '在线支付',
-            '支出金额（-元）': '-30.00',
-            发生时间: '2026-11-04 10:00:00',
-          }),
-        ],
-        alibaba: [
-          alibabaRow({ 订单编号: E1, '实付款(元)': '10', 订单付款时间: '2026-11-04 10:00:02' }),
-          alibabaRow({ 订单编号: E2, '实付款(元)': '10', 订单付款时间: '2026-11-04 10:00:02' }),
-          alibabaRow({ 订单编号: E3, '实付款(元)': '20', 订单付款时间: '2026-11-04 10:00:02' }),
-        ],
-      }),
-    )
-
-    expect(result.unmatchedPayments).toHaveLength(1)
-    expect(result.unmatchedPayments[0].reason).toBe('ambiguous_subset')
-    expect(result.unmatchedPayments[0].exactSubsetCount).toBe(2)
-  })
-
-  it('classifies cross-month refund, non-T50060NP income and transfers', () => {
-    const F1 = ord(61)
-    const result = reconcileProcurement(
-      input({
-        alipay: [
-          alipayRow({
-            商户订单号: `T50060NP${ord(999)}`,
-            '收入金额（+元）': '10.80',
-            发生时间: '2026-11-01 09:00:00',
-          }),
-          alipayRow({
-            商户订单号: '110906001',
-            '收入金额（+元）': '268.00',
-            商品名称: '跨境商品',
-            发生时间: '2026-11-12 17:27:12',
-          }),
-          alipayRow({
-            商户订单号: '110906002',
-            '收入金额（+元）': '16.24',
-            商品名称: '官方货运配送服务',
-            发生时间: '2026-11-12 17:27:41',
-          }),
-          alipayRow({
-            '收入金额（+元）': '2000.00',
-            备注: '转账',
-            发生时间: '2026-11-04 13:06:09',
-          }),
-          alipayRow({
-            商户订单号: `T50060NP${F1}`,
-            '支出金额（-元）': '-8.80',
-            发生时间: '2026-11-01 13:04:54',
-          }),
-        ],
-      }),
-    )
-
-    expect(result.summary.alipayRefundCents).toBe(29504)
-    expect(result.summary.alipayPaymentCents).toBe(880)
-    expect(result.transfers).toHaveLength(1)
-    expect(result.unmatchedIncomes).toHaveLength(3)
-    expect(result.orders).toHaveLength(1)
-    expect(result.orders[0].orderNo).toBe(F1)
-    expect(result.summary.allocatedRefundCents).toBe(0)
-    expect(result.summary.unallocatedRefundCents).toBe(29504)
-    expect(issueCodes(result.orders[0])).toContain('missing_registration')
-  })
-
-  it('assigns multi-order WPS rows only via unique one-to-one net match', () => {
-    const G1 = ord(71)
-    const G2 = ord(72)
-    const base = {
-      alipay: [
-        alipayRow({
-          商户订单号: `T50060NP${G1}`,
-          '支出金额（-元）': '-66.80',
-          发生时间: '2026-11-20 09:32:44',
-        }),
-        alipayRow({
-          商户订单号: `T50060NP${G2}`,
-          '支出金额（-元）': '-26.00',
-          发生时间: '2026-11-24 13:43:54',
-        }),
+      manualAlipayMatches: [
+        { accountId: 'acc-1', transactionNo: 'f-m', orderNos: [O2], differenceReason: '差异' },
       ],
-      alibaba: [
-        alibabaRow({
-          订单编号: G1,
-          '实付款(元)': '66.8',
-          订单付款时间: '2026-11-20 09:32:42',
-        }),
-        alibabaRow({
-          订单编号: G2,
-          '实付款(元)': '26',
-          订单付款时间: '2026-11-24 13:43:52',
-        }),
-      ],
-    }
-    const matched = reconcileProcurement(
-      input({
-        ...base,
-        wps: [
-          wpsRow({ 子订单编号: 'sub-a', 采购单号: `${G1} // ${G2}`, 登记采购金额: '66.8' }),
-          wpsRow({ 子订单编号: 'sub-b', 采购单号: `${G1} // ${G2}`, 登记采购金额: '26' }),
-        ],
-      }),
-    )
-    expect(matched.pendingRegistrations).toEqual([])
-    expect(order(matched, G1).registrationRows[0].assignment).toBe('multi_order_unique')
-    expect(order(matched, G2).registrationRows[0].assignment).toBe('multi_order_unique')
-    expect(order(matched, G1).status).toBe('consistent')
-    expect(order(matched, G2).status).toBe('consistent')
-
-    const unresolved = reconcileProcurement(
-      input({
-        ...base,
-        wps: [
-          wpsRow({ 子订单编号: 'sub-a', 采购单号: `${G1} // ${G2}`, 登记采购金额: '30' }),
-          wpsRow({ 子订单编号: 'sub-b', 采购单号: `${G1} // ${G2}`, 登记采购金额: '30' }),
-        ],
-      }),
-    )
-    expect(unresolved.pendingRegistrations).toHaveLength(2)
-    expect(unresolved.pendingRegistrations.map((row) => row.reason)).toEqual([
-      'multi_order_unresolved',
-      'multi_order_unresolved',
-    ])
-    for (const orderNo of [G1, G2]) {
-      const row = order(unresolved, orderNo)
-      expect(issueCodes(row)).toContain('registration_pending')
-      expect(issueCodes(row)).not.toContain('missing_registration')
-      expect(row.registeredPurchaseCents).toBe(0)
-    }
-  })
-
-  it('handles blank/invalid WPS rows as pending and WPS-only orders as Alibaba missing without amount diff', () => {
-    const H1 = ord(81)
-    const H2 = ord(82)
-    const result = reconcileProcurement(
-      input({
-        wps: [
-          wpsRow({ 采购单号: '', 登记采购金额: '', 登记退款金额: '' }),
-          wpsRow({ 子订单编号: 'sub-h2', 采购单号: H2, 登记采购金额: 'abc' }),
-          wpsRow({ 子订单编号: 'sub-h1', 采购单号: H1, 登记采购金额: '172' }),
-        ],
-      }),
-    )
-
-    const reasons = result.pendingRegistrations.map((row) => row.reason).sort()
-    expect(reasons).toEqual(['invalid_amount', 'missing_order_no'])
-    const h1 = order(result, H1)
-    expect(issueCodes(h1)).toEqual(['alibaba_missing'])
-    expect(h1.registeredNetCents).toBe(17200)
-    expect(result.orders.some((row) => row.orderNo === H2)).toBe(false)
-  })
-
-  it('treats Alibaba unpaid and zero-paid orders as non-exceptions', () => {
-    const I1 = ord(91)
-    const I2 = ord(92)
-    const result = reconcileProcurement(
-      input({
-        alibaba: [
-          alibabaRow({
-            订单编号: I1,
-            '实付款(元)': '37.5',
-            订单状态: '交易关闭',
-            订单付款时间: null,
-          }),
-          alibabaRow({
-            订单编号: I2,
-            '实付款(元)': '0',
-            订单状态: '交易成功',
-            订单付款时间: '2026-11-05 10:00:00',
-          }),
-        ],
-      }),
-    )
-
-    expect(order(result, I1).status).toBe('unpaid')
-    expect(order(result, I1).issues).toEqual([])
-    expect(order(result, I2).status).toBe('zero_paid')
-    expect(order(result, I2).issues).toEqual([])
-    expect(result.summary.alibabaPaidOrderCount).toBe(0)
-    expect(result.summary.alibabaPaidCents).toBe(0)
-    expect(issueCodes(order(result, I1))).not.toContain('missing_registration')
-  })
-
-  it('flags multi-account payments and multi-store registration', () => {
-    const J1 = ord(101)
-    const J2 = ord(102)
-    const result = reconcileProcurement(
-      input({
-        alipay: [
-          alipayRow({
-            账号编号: 'acc-2',
-            账号名称: '采购二',
-            商户订单号: `T50060NP${J1}`,
-            '支出金额（-元）': '-20.00',
-            发生时间: '2026-11-06 10:00:01',
-          }),
-          alipayRow({
-            账号编号: 'acc-1',
-            账号名称: '采购一',
-            商户订单号: `T50060NP${J1}`,
-            '支出金额（-元）': '-20.00',
-            发生时间: '2026-11-06 10:00:02',
-          }),
-          alipayRow({
-            商户订单号: `T50060NP${J2}`,
-            '支出金额（-元）': '-10.00',
-            发生时间: '2026-11-06 11:00:01',
-          }),
-        ],
-        alibaba: [
-          alibabaRow({ 订单编号: J1, '实付款(元)': '40', 订单付款时间: '2026-11-06 10:00:00' }),
-          alibabaRow({ 订单编号: J2, '实付款(元)': '10', 订单付款时间: '2026-11-06 11:00:00' }),
-        ],
-        wps: [
-          wpsRow({ 店铺: '店A', 子订单编号: 'sub-j2-a', 采购单号: J2, 登记采购金额: '5' }),
-          wpsRow({ 店铺: '店B', 子订单编号: 'sub-j2-b', 采购单号: J2, 登记采购金额: '5' }),
-        ],
-      }),
-    )
-
-    const j1 = order(result, J1)
-    expect(issueCodes(j1)).toContain('multi_account_payment')
-    expect(j1.paymentAccountIds).toEqual(['acc-1', 'acc-2'])
-    const j2 = order(result, J2)
-    expect(issueCodes(j2)).toContain('multi_store_registration')
-    expect(j2.stores).toEqual(['店A', '店B'])
-  })
-
-  it('reports Alibaba amount mismatch and missing/invalid source warnings', () => {
-    const K1 = ord(111)
-    const result = reconcileProcurement(
-      input({
-        alipay: [
-          alipayRow({
-            商户订单号: `T50060NP${K1}`,
-            '支出金额（-元）': '-20.00',
-            发生时间: '2026-11-07 10:00:01',
-          }),
-        ],
-        alibaba: [
-          alibabaRow({ 订单编号: K1, '实付款(元)': '18', 订单付款时间: '2026-11-07 10:00:00' }),
-        ],
-      }),
-    )
-    expect(issueCodes(order(result, K1))).toContain('alibaba_diff')
-
-    const missing = reconcileProcurement({
-      period: '2026-11',
-      procurementAlipay: { tableFound: false, missingColumns: [], rows: [] },
-      alibabaOrders: { tableFound: false, missingColumns: [], rows: [] },
-      purchaseRegistration: { tableFound: false, missingColumns: [], rows: [] },
     })
-    const warningText = missing.warnings.join('\n')
-    expect(warningText).toContain('采购支付宝账单')
-    expect(warningText).toContain('阿里巴巴订单明细')
-    expect(warningText).toContain('采购登记明细')
-    expect(missing.orders).toEqual([])
-    expect(missing.summary.alipayPaymentCents).toBe(0)
 
-    const missingColumn = reconcileProcurement(
-      input({ alipaySource: { missingColumns: ['商户订单号'] } }),
-    )
-    expect(missingColumn.warnings.join('\n')).toContain('商户订单号')
+    const batch = result.alipayRows.find((r) => r.transactionNo === 'b1')!
+    expect(batch.status).toBe('unmatched')
+    expect(result.alipayRows.find((r) => r.transactionNo === 'f-m')?.status).toBe('manual')
   })
 
-  it('does not resolve multi-order registration when a referenced order has no confirmed Alipay payment', () => {
-    const unpaid = ord(121)
-    const paid = ord(122)
-    const result = reconcileProcurement(
-      input({
+  it('ignores invalid manual matches and counts them as stale', () => {
+    const result = reconcileProcurement({
+      ...build({
+        alibaba: [alibaba({ 订单编号: O1, '实付款(元)': '30' })],
         alipay: [
-          alipayRow({
-            商户订单号: `T50060NP${paid}`,
-            '支出金额（-元）': '-26.00',
-            发生时间: '2026-11-24 13:43:54',
+          alipay({
+            账务流水号: 'f-ok',
+            商品名称: '人工匹配商品',
+            '支出金额（-元）': '-30.00',
+            发生时间: '2026-11-02 10:00:00',
           }),
-        ],
-        alibaba: [
-          alibabaRow({
-            订单编号: unpaid,
-            '实付款(元)': '26',
-            订单状态: '交易关闭',
-            订单付款时间: null,
+          alipay({
+            账务流水号: 'f-in',
+            商品名称: '退款',
+            '收入金额（+元）': '5.00',
+            发生时间: '2026-11-02 11:00:00',
           }),
-          alibabaRow({
-            订单编号: paid,
-            '实付款(元)': '26',
-            订单状态: '交易成功',
-            订单付款时间: '2026-11-24 13:43:52',
-          }),
-        ],
-        wps: [
-          wpsRow({ 子订单编号: 'sub-u', 采购单号: `${unpaid} // ${paid}`, 登记采购金额: '' }),
-          wpsRow({ 子订单编号: 'sub-p', 采购单号: `${unpaid} // ${paid}`, 登记采购金额: '26' }),
         ],
       }),
-    )
+      manualAlipayMatches: [
+        { accountId: 'acc-1', transactionNo: 'f-ok', orderNos: [O1], differenceReason: '' },
+        { accountId: 'acc-1', transactionNo: 'nope', orderNos: [O1], differenceReason: '' },
+        { accountId: 'acc-1', transactionNo: 'f-in', orderNos: [O1], differenceReason: '' },
+        { accountId: 'acc-1', transactionNo: 'f-ok', orderNos: ['999999999999999999'], differenceReason: '' },
+      ],
+      manualRegistrationMatches: [
+        { registrationKey: 'missing-key', orderNos: [O1] },
+      ],
+    })
 
-    expect(result.pendingRegistrations).toHaveLength(2)
+    expect(result.alipayRows.find((r) => r.transactionNo === 'f-ok')?.status).toBe('manual')
+    expect(result.staleManualMatches).toBe(4)
+  })
+
+  it('applies a manual registration match and keeps claimed orders away from auto registration', () => {
+    const badReg = reg({
+      店铺: '店铺C',
+      子订单编号: 'manual-row',
+      采购单号: 'abc',
+      登记采购金额: '88',
+    })
+    const manualKey = registrationRowKey({
+      storeName: '店铺C',
+      date: '2026-11-01',
+      subOrderNo: 'manual-row',
+      rawPurchaseNo: 'abc',
+      rawPurchaseAmount: '88',
+      rawRefundAmount: '',
+    })
+    const result = reconcileProcurement({
+      ...build({
+        alibaba: [
+          alibaba({ 订单编号: O1, '实付款(元)': '30' }),
+          alibaba({ 订单编号: O2, '实付款(元)': '20' }),
+        ],
+        registration: [badReg, reg({ 子订单编号: 'auto-o1', 采购单号: O1, 登记采购金额: '30' })],
+      }),
+      manualRegistrationMatches: [{ registrationKey: manualKey, orderNos: [O1, O2] }],
+    })
+
+    const manualRow = result.registrationRows.find((r) => r.key === manualKey)!
+    expect(manualRow).toMatchObject({
+      status: 'manual',
+      matchSource: 'manual',
+      matchedOrderNos: [O1, O2],
+      unmatchedReason: null,
+    })
+    const autoRow = result.registrationRows.find((r) => r.subOrderNo === 'auto-o1')!
+    expect(autoRow.status).toBe('unmatched')
+    expect(autoRow.unmatchedReason).toBe('订单已被其他登记匹配')
+    const regOrders = new Map(result.orderRegistrationRows.map((r) => [r.orderNo, r]))
+    expect(regOrders.get(O1)).toMatchObject({
+      status: 'manual',
+      matchSource: 'manual',
+      manualMatchKey: manualKey,
+      stores: ['店铺C'],
+      registeredPurchaseCents: 8800,
+    })
+    expect(regOrders.get(O2)).toMatchObject({
+      status: 'manual',
+      stores: ['店铺C'],
+      registeredPurchaseCents: 8800,
+    })
+  })
+})
+
+describe('checkAlipayManualMatch', () => {
+  function base() {
+    return build({
+      alibaba: [
+        alibaba({ 订单编号: O1, '实付款(元)': '30' }),
+        alibaba({ 订单编号: O2, '实付款(元)': '20' }),
+        alibaba({ 订单编号: O3, '实付款(元)': '50' }),
+      ],
+      alipay: [
+        alipay({
+          账务流水号: 'f-target',
+          商品名称: '目标流水',
+          '支出金额（-元）': '-50.00',
+          发生时间: '2026-11-05 10:00:00',
+        }),
+        alipay({
+          账务流水号: 'f-direct',
+          商户订单号: `T50060NP${O3}`,
+          '支出金额（-元）': '-50.00',
+          发生时间: '2026-11-05 11:00:00',
+        }),
+      ],
+    })
+  }
+
+  it('accepts equal sums and clears any provided reason', () => {
+    const result = reconcileProcurement(base())
     expect(
-      result.pendingRegistrations.every((row) => row.reason === 'multi_order_unresolved'),
-    ).toBe(true)
-    for (const orderNo of [unpaid, paid]) {
-      const row = order(result, orderNo)
-      expect(row.registrationRows).toEqual([])
-      expect(row.registeredPurchaseCents).toBe(0)
-      expect(issueCodes(row)).toContain('registration_pending')
-    }
-    expect(issueCodes(order(result, paid))).not.toContain('missing_registration')
+      checkAlipayManualMatch(result, {
+        accountId: 'acc-1',
+        transactionNo: 'f-target',
+        orderNos: [O1, O2],
+        differenceReason: '多余原因',
+      }),
+    ).toEqual({ ok: true, differenceCents: 0, normalizedReason: '' })
   })
 
-  it('warns on unparseable Alipay and Alibaba amounts instead of silently dropping them', () => {
-    const badAlipay = reconcileProcurement(
-      input({
-        alipay: [
-          alipayRow({
-            账务流水号: 'bad-flow',
-            '支出金额（-元）': 'abc',
-            发生时间: '2026-11-08 10:00:00',
-          }),
-        ],
-      }),
-    )
-    const alipayWarnings = badAlipay.warnings.join('\n')
-    expect(alipayWarnings).toContain('采购支付宝账单')
-    expect(alipayWarnings).toContain('bad-flow')
-    expect(alipayWarnings).toContain('abc')
-    expect(badAlipay.summary.alipayPaymentCents).toBe(0)
-    expect(badAlipay.accounts).toEqual([])
+  it('requires a non-empty reason when amounts differ', () => {
+    const result = reconcileProcurement(base())
+    const missing = checkAlipayManualMatch(result, {
+      accountId: 'acc-1',
+      transactionNo: 'f-target',
+      orderNos: [O1],
+      differenceReason: '   ',
+    })
+    expect(missing.ok).toBe(false)
+    expect(missing.message).toBe('勾选订单合计与流水金额不一致，请填写差额原因')
+    expect(missing.differenceCents).toBe(-2000)
 
-    const L = ord(123)
-    const badAlibaba = reconcileProcurement(
-      input({
-        alipay: [
-          alipayRow({
-            商户订单号: `T50060NP${L}`,
-            '支出金额（-元）': '-20.00',
-            发生时间: '2026-11-08 10:00:01',
-          }),
-        ],
-        alibaba: [
-          alibabaRow({
-            订单编号: L,
-            '实付款(元)': 'abc',
-            订单付款时间: '2026-11-08 10:00:00',
-          }),
-        ],
-        wps: [wpsRow({ 子订单编号: 'sub-l', 采购单号: L, 登记采购金额: '20' })],
+    expect(
+      checkAlipayManualMatch(result, {
+        accountId: 'acc-1',
+        transactionNo: 'f-target',
+        orderNos: [O1],
+        differenceReason: ' 运费 ',
       }),
-    )
-    const alibabaWarnings = badAlibaba.warnings.join('\n')
-    expect(alibabaWarnings).toContain('阿里巴巴订单明细')
-    expect(alibabaWarnings).toContain(L)
-    expect(alibabaWarnings).toContain('abc')
-    expect(issueCodes(order(badAlibaba, L))).toContain('alibaba_diff')
+    ).toEqual({ ok: true, differenceCents: -2000, normalizedReason: '运费' })
   })
 
-  it('reports Alibaba SKU conflicts even without a confirmed Alipay payment', () => {
-    const M = ord(124)
+  it('rejects empty selection, already matched flows and unavailable orders', () => {
+    const result = reconcileProcurement(base())
+    expect(
+      checkAlipayManualMatch(result, {
+        accountId: 'acc-1',
+        transactionNo: 'f-target',
+        orderNos: [],
+      }).message,
+    ).toBe('请至少选择一张 1688 订单')
+
+    expect(
+      checkAlipayManualMatch(result, {
+        accountId: 'acc-1',
+        transactionNo: 'f-direct',
+        orderNos: [O1],
+      }),
+    ).toMatchObject({ ok: false, message: '该流水已匹配，不能重复匹配' })
+
+    expect(
+      checkAlipayManualMatch(result, {
+        accountId: 'acc-1',
+        transactionNo: 'missing',
+        orderNos: [O1],
+      }),
+    ).toMatchObject({ ok: false, message: '该支付宝流水当前不可匹配' })
+
+    const orderMatched = checkAlipayManualMatch(result, {
+      accountId: 'acc-1',
+      transactionNo: 'f-target',
+      orderNos: [O3],
+      differenceReason: 'x',
+    })
+    expect(orderMatched.ok).toBe(false)
+    expect(orderMatched.message).toBe(`订单 ${O3} 不可选（已匹配或无需匹配）`)
+  })
+})
+
+describe('checkRegistrationManualMatch', () => {
+  it('rejects virtual orders absent from the 1688 export', () => {
+    const virtualOrderNo = '5127000000000000099'
+    const badKey = registrationRowKey({
+      storeName: '店铺C',
+      date: '2026-11-01',
+      subOrderNo: 'manual-row',
+      rawPurchaseNo: 'abc',
+      rawPurchaseAmount: '88',
+      rawRefundAmount: '',
+    })
     const result = reconcileProcurement(
-      input({
-        alibaba: [
-          alibabaRow({
-            订单编号: M,
-            '实付款(元)': '10',
-            订单付款时间: '2026-11-09 10:00:00',
-            货品标题: '商品甲',
+      build({
+        alipay: [
+          alipay({
+            账务流水号: 'p-virtual',
+            商户订单号: `T50060NP${virtualOrderNo}`,
+            '支出金额（-元）': '-20.00',
+            发生时间: '2026-11-01 10:00:00',
           }),
-          alibabaRow({
-            订单编号: M,
-            '实付款(元)': '12',
-            订单付款时间: '2026-11-09 10:00:00',
-            货品标题: '商品乙',
-          }),
+        ],
+        registration: [
+          reg({ 店铺: '店铺C', 子订单编号: 'manual-row', 采购单号: 'abc', 登记采购金额: '88' }),
         ],
       }),
     )
-    const row = order(result, M)
-    expect(row.alibabaAmountCents).toBe(1000)
-    expect(issueCodes(row)).toContain('alibaba_diff')
-    expect(issueCodes(row)).toContain('alipay_payment_unmatched')
+    expect(result.orderRegistrationRows.find((row) => row.orderNo === virtualOrderNo)?.status).toBe(
+      'unregistered',
+    )
+    expect(
+      checkRegistrationManualMatch(result, {
+        registrationKey: badKey,
+        orderNos: [virtualOrderNo],
+      }),
+    ).toMatchObject({ ok: false, message: `订单 ${virtualOrderNo} 不可选（已登记或无需登记）` })
+  })
+
+  function base() {
+    const unmatchedKey = registrationRowKey({
+      storeName: '店铺C',
+      date: '2026-11-01',
+      subOrderNo: 'manual-row',
+      rawPurchaseNo: 'abc',
+      rawPurchaseAmount: '88',
+      rawRefundAmount: '',
+    })
+    const result = reconcileProcurement(
+      build({
+        alibaba: [
+          alibaba({ 订单编号: O1, '实付款(元)': '30' }),
+          alibaba({ 订单编号: O2, '实付款(元)': '20', 订单付款时间: null }),
+        ],
+        registration: [
+          reg({ 店铺: '店铺C', 子订单编号: 'manual-row', 采购单号: 'abc', 登记采购金额: '88' }),
+          reg({ 子订单编号: 'auto-o2', 采购单号: O2, 登记采购金额: '20' }),
+        ],
+      }),
+    )
+    return { result, unmatchedKey }
+  }
+
+  it('accepts an unmatched registration row and unregistered paid orders', () => {
+    const { result, unmatchedKey } = base()
+    expect(
+      checkRegistrationManualMatch(result, { registrationKey: unmatchedKey, orderNos: [O1] }),
+    ).toEqual({ ok: true })
+  })
+
+  it('rejects empty selection, unavailable registration rows and unavailable orders', () => {
+    const { result, unmatchedKey } = base()
+    expect(
+      checkRegistrationManualMatch(result, { registrationKey: unmatchedKey, orderNos: [] }),
+    ).toMatchObject({ ok: false, message: '请至少选择一张 1688 订单' })
+    expect(
+      checkRegistrationManualMatch(result, { registrationKey: 'missing', orderNos: [O1] }),
+    ).toMatchObject({ ok: false, message: '该采购登记行当前不可匹配' })
+
+    const autoKey = result.registrationRows.find((r) => r.subOrderNo === 'auto-o2')!.key
+    expect(
+      checkRegistrationManualMatch(result, { registrationKey: autoKey, orderNos: [O1] }),
+    ).toMatchObject({ ok: false, message: '该采购登记行当前不可匹配' })
+
+    const orderTaken = checkRegistrationManualMatch(result, {
+      registrationKey: unmatchedKey,
+      orderNos: [O2],
+    })
+    expect(orderTaken.ok).toBe(false)
+    expect(orderTaken.message).toBe(`订单 ${O2} 不可选（已登记或无需登记）`)
   })
 })
