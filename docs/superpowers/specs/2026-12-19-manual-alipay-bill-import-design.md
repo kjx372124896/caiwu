@@ -1,5 +1,7 @@
 # 支付宝账单手动导入设计
 
+> **架构说明（2026-12-22 单机版迁移后）**：项目现已改为纯单机 Electron 桌面端 + 本机 SQLite（`node:sqlite`），渲染进程通过 preload 暴露的 IPC 直接调用主进程，不再有独立服务端、PostgreSQL、HTTP 接口、登录页/会话或登录守卫。本文档写于迁移之前，文中出现的 Fastify、PostgreSQL、`/api/...` HTTP 接口、服务端、登录守卫、`src/server/**` 等均属**历史设计背景**，仅供追溯；当前架构与实现请以 `docs/superpowers/specs/2026-12-22-sqlite-standalone-architecture-design.md` 为准。
+
 日期：2026-12-19
 状态：已确认
 
@@ -38,6 +40,8 @@
 
 ### 4.2 服务端
 
+> 注（历史设计）：迁移后 `src/server/**` 已删除，同等逻辑位于 `src/core/**` 并由主进程通过 IPC 暴露；以下路径与接口仅作历史参考。
+
 - `src/server/data/rawFiles.ts`：抽出共用入库主体 `ingestResolvedFile`，新增 `importManualBillAndIngest(db, { sourceFile, fileName, datasetId, uploadUserId }, deps)`：
   - 校验数据集 id，读取并解析 CSV（解析/表头错误抛 `ValidationError`）；
   - 以 `source = datasetId`、`period` 来自 CSV、`ownerType = 'account'`、`ownerId = 支付宝账号`、`ownerName = 支付宝账号` 复用原始文件登记/版本切换、原始文件落盘与 `writeCollectionRows`（itemId = datasetId、tableName/title = 数据集定义）；
@@ -53,6 +57,8 @@
 - `DataPage` 的 `DatasetsView`：选中带 `manualImport` 的数据表时，面板标题栏显示「导入账单」按钮打开弹窗；导入结束后重新加载数据表列表并保持选中该表、重新查询显示数据。
 
 ### 4.4 测试
+
+> 注（历史设计）：本节的服务端 / HTTP 接口 / 登录守卫描述已于 2026-12-22 单机版迁移中废弃；当前由 Electron 主进程直接读写本机 SQLite 并通过 IPC 提供同等能力。
 
 - `alipayBill.test.ts`：编码解码（UTF-8、GB18030 字节）、表头校验、元信息解析与文件名回退、尾部 Tab 清理、空值为 null、忽略 `#` 行、列数错误行、引号字段。
 - `app.manualImport.test.ts`（PG 测试库）：登录后上传两份小 CSV 到 `/api/manual-imports`，断言结果行数、表元数据与中文列、原始文件来源/所属账号/账期、数据集查询分页与关键词、重复导入幂等、不同内容新版本、非法 CSV/未知数据集返回 400；数据集列表默认包含两张手动表。

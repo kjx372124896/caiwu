@@ -1,7 +1,7 @@
 # 财务统计 · 采购对账页设计
 
 日期：2026-12-20
-状态：待确认
+状态：已废弃，由 `2026-12-20-procurement-reconciliation-four-views-design.md` 取代
 
 ## 1. 背景与目标
 
