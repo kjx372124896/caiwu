@@ -51,6 +51,35 @@ npm run dev
 | `npm test` | vitest 运行全部单元测试（使用内存/临时 SQLite，无需任何外部服务） |
 | `npm run typecheck` | `tsc --noEmit` 类型检查 |
 | `npm run build` | electron-vite 构建主进程 / 预加载 / 渲染进程到 `out/`（不含安装包打包） |
+| `npm run dist:win` | 构建 Windows x64 NSIS 安装包到 `release/`（`taobao-workbench-Setup-<版本>.exe`、`latest.yml`、`.blockmap`） |
+| `npm run release:win` | 构建并直接通过 `GH_TOKEN` 发布到 GitHub Releases（需先配置 token） |
+
+## 自动更新与发布
+
+应用使用 `electron-updater` 从 GitHub Releases（`kjx372124896/caiwu`）检查更新：
+
+- 安装版启动约 1.5 秒后自动检查一次 GitHub 最新 Release；侧栏底部显示当前版本、检查结果与操作按钮。
+- 状态流转：`检查更新` → `发现新版本 vX` → `下载更新`（显示下载进度）→ `重启并安装`。下载的安装包保存在系统更新缓存目录，安装时自动关闭并重启应用。
+- 开发模式（未打包）不检查更新，侧栏提示“开发模式不检查更新”。
+- 自动更新依赖 Release 中的 `latest.yml`、安装包 `.exe` 和 `.exe.blockmap`，因此发布时必须把三者一起上传。
+
+发布新版本流程：
+
+1. 修改 `package.json` 的 `version`（例如 `1.1.0`）并提交代码。
+2. 构建安装包：
+
+   ```powershell
+   npm run dist:win
+   ```
+
+3. 用 GitHub CLI 创建 Release 并上传全部产物（标签与版本号对应）：
+
+   ```powershell
+   gh release create v1.1.0 release/taobao-workbench-Setup-1.1.0.exe release/latest.yml release/taobao-workbench-Setup-1.1.0.exe.blockmap --title "v1.1.0" --notes "更新说明"
+   ```
+
+   也可以先设置 `$env:GH_TOKEN = gh auth token`，再执行 `npm run release:win` 由 electron-builder 直接发布。
+4. 已安装的旧版本下次启动或点击“检查更新”时会读取新 Release 的 `latest.yml` 并提示更新。
 
 ## 数据存放位置
 
@@ -86,7 +115,7 @@ npm run dev
 
 ## 页面使用说明
 
-启动后直接进入主界面。左侧导航有三项：**账号管理 / 采集管理 / 数据管理**；侧栏底部显示“环境根目录：…”。
+启动后直接进入主界面。左侧导航有三项：**账号管理 / 采集管理 / 数据管理**；侧栏底部显示“环境根目录：…”，以及当前版本号和“检查更新”入口。
 
 ### 1. 账号管理
 
@@ -189,8 +218,7 @@ npm run dev
 - **支付宝账单采集**：店铺支付宝账单与采购支付宝账单目前通过“数据管理 → 手动导入支付宝账单”导入 CSV，未提供自动化采集项。
 - **聚水潭售后采集**：当前只提供订单明细采集项，售后明细采集项未提供，也不做售后退款扣减与孤立退款异常。
 - **定时采集**：目前只能在采集管理页手动点击某个功能的“采集”。
-- **界面层面**：修改环境根目录、设置页、采集任务取消按钮界面、安装包打包脚本
-  （`electron-builder` 已在依赖中，但 `package.json` 尚无打包命令）。
+- **界面层面**：修改环境根目录、设置页、采集任务取消按钮界面。
 
 ## 人工验收清单
 
@@ -206,6 +234,7 @@ npm run build     # 退出码 0
 
 - [ ] `npm run dev` 启动后直接进入主界面（无登录页），窗口标题为“淘宝对账工作台”，控制台无报错；左侧导航三项可切换，各页无报错。
 - [ ] 侧栏底部“环境根目录”显示默认路径（`%LOCALAPPDATA%\Citro Labs\ego lite\User Data`）。
+- [ ] 安装 `taobao-workbench-Setup-<版本>.exe` 后启动，侧栏显示当前版本；点击“检查更新”可读取 GitHub Release 状态（无新版本时显示“已是最新版本”）。
 - [ ] 账号管理：内置分类、自建分类增删、账号新增/编辑/打开环境/刷新登录状态与旧版一致；删除账号时若本机 `原始文件` 已有该账号数据，会被拒绝并提示“账号已有采集数据，不能删除”。
 - [ ] 采集管理：为“聚水潭-订单明细”选择分类“聚水潭”、勾选或留空账号并保存；用账号“二组”的 EGO profile 自动取数，运行成功后本机“采集记录”显示行数与日志（含 `数据表 聚水潭订单明细 写入 N 行（M 个字段）`）；
       `%APPDATA%\taobao-workbench\raw\...` 出现原始文件，`data.db` 的 `原始文件`、`聚水潭订单明细`、`采集数据表` / `采集数据表列` 出现对应数据。

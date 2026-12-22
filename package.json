@@ -3,16 +3,20 @@
   "version": "1.0.0",
   "description": "淘宝对账工作台",
   "private": true,
+  "author": "kjx372124896",
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "release:win": "npm run build && electron-builder --win nsis --x64 --publish always",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "license": "ISC",
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "jszip": "^3.10.1",
     "react": "^19.3.1",
@@ -34,5 +38,44 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
+  },
+  "build": {
+    "appId": "com.kjx.taobao-workbench",
+    "productName": "淘宝对账工作台",
+    "copyright": "Copyright © 2026 kjx372124896",
+    "artifactName": "taobao-workbench-Setup-${version}.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "淘宝对账工作台"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "kjx372124896",
+        "repo": "caiwu"
+      }
+    ]
   }
 }

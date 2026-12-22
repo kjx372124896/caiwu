@@ -10,6 +10,7 @@ import { openDatabase } from '../core/db/database'
 import { ALIPAY_BILL_HEADERS } from '../core/imports/alipayBill'
 import { CHANNELS } from '../shared/channels'
 import { registerIpc, type IpcExtras } from './ipc'
+import type { UpdateService } from './updater'
 
 const NOW = '2026-12-22T00:00:00.000Z'
 const ACCOUNT_ID = '20886427316302000156'
@@ -75,6 +76,7 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'exportTable',
   ],
   wpsSpreadsheets: ['list', 'replaceForAccount'],
+  updates: ['getState', 'check', 'download', 'install'],
 }
 
 function leafChannels(): string[] {
@@ -93,7 +95,7 @@ describe('ipc channels', () => {
 
     const channels = leafChannels()
     expect(new Set(channels).size).toBe(channels.length)
-    expect(channels).toHaveLength(47)
+    expect(channels).toHaveLength(51)
 
     const tree = CHANNELS as unknown as Record<string, Record<string, string>>
     for (const [domain, methods] of Object.entries(tree)) {
@@ -117,6 +119,7 @@ describe('registerIpc', () => {
   >()
   let showItemInFolder: ReturnType<typeof vi.fn<IpcExtras['showItemInFolder']>>
   let pickSavePath: ReturnType<typeof vi.fn<IpcExtras['pickSavePath']>>
+  let updates: UpdateService
 
   const call = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const listener = handlers.get(channel)
@@ -173,6 +176,13 @@ describe('registerIpc', () => {
     openProfile.mockReset().mockResolvedValue(undefined)
     showItemInFolder = vi.fn<IpcExtras['showItemInFolder']>(() => {})
     pickSavePath = vi.fn<IpcExtras['pickSavePath']>(async () => null)
+    const updateState = { status: 'idle' as const, currentVersion: '1.0.0' }
+    updates = {
+      getState: vi.fn(() => updateState),
+      check: vi.fn(async () => ({ status: 'not-available' as const, currentVersion: '1.0.0' })),
+      download: vi.fn(async () => ({ status: 'downloaded' as const, currentVersion: '1.0.0' })),
+      install: vi.fn(async () => {}),
+    }
     const fakeIpc = {
       handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => {
         handlers.set(channel, listener)
@@ -181,6 +191,7 @@ describe('registerIpc', () => {
     registerIpc(fakeIpc as unknown as Pick<IpcMain, 'handle'>, app, {
       showItemInFolder,
       pickSavePath,
+      updates,
     })
   })
 
@@ -435,5 +446,22 @@ describe('registerIpc', () => {
     await expect(
       call(CHANNELS.data.exportTable, { fileName: 'bad.xlsx', sheetName: 'x' }),
     ).rejects.toThrow('无效的导出参数')
+  })
+
+  it('forwards update service calls through IPC', async () => {
+    expect(await call(CHANNELS.updates.getState)).toEqual({
+      status: 'idle',
+      currentVersion: '1.0.0',
+    })
+    expect(await call(CHANNELS.updates.check)).toEqual({
+      status: 'not-available',
+      currentVersion: '1.0.0',
+    })
+    expect(await call(CHANNELS.updates.download)).toEqual({
+      status: 'downloaded',
+      currentVersion: '1.0.0',
+    })
+    expect(await call(CHANNELS.updates.install)).toBeUndefined()
+    expect(updates.install).toHaveBeenCalledTimes(1)
   })
 })

@@ -30,6 +30,7 @@ import type {
   ExcelExportTableInput,
 } from '../core/data/excelExport'
 import type { IngestRawFileResult } from '../core/data/rawFiles'
+import type { UpdateState } from './updates'
 
 export interface WorkbenchApi {
   settings: {
@@ -113,5 +114,11 @@ export interface WorkbenchApi {
     }): Promise<void>
     exportDataset(input: { fileName: string } & DatasetExportInput): Promise<ExcelExportResult>
     exportTable(input: { fileName: string } & ExcelExportTableInput): Promise<ExcelExportResult>
+  }
+  updates: {
+    getState(): Promise<UpdateState>
+    check(): Promise<UpdateState>
+    download(): Promise<UpdateState>
+    install(): Promise<void>
   }
 }

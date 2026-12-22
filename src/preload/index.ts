@@ -79,6 +79,12 @@ const api: WorkbenchApi = {
     removeBillAccountMapping: (input) => invoke(CHANNELS.data.removeBillAccountMapping, input),
     exportDataset: (input) => invoke(CHANNELS.data.exportDataset, input),
     exportTable: (input) => invoke(CHANNELS.data.exportTable, input)
+  },
+  updates: {
+    getState: () => invoke(CHANNELS.updates.getState),
+    check: () => invoke(CHANNELS.updates.check),
+    download: () => invoke(CHANNELS.updates.download),
+    install: () => invoke(CHANNELS.updates.install)
   }
 }
 

@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
 import { createWorkbenchApp, type WorkbenchApp } from '../core/app'
 import { registerIpc } from './ipc'
+import { createUpdateService } from './updater'
 
 let workbenchApp: WorkbenchApp | null = null
 
@@ -34,6 +35,7 @@ app.whenReady().then(() => {
   )
 
   workbenchApp = createWorkbenchApp({ dataDir, defaultProfileRoot })
+  const updates = createUpdateService()
   registerIpc(ipcMain, workbenchApp, {
     showItemInFolder: (p) => shell.showItemInFolder(p),
     pickSavePath: async (defaultName) => {
@@ -42,10 +44,17 @@ app.whenReady().then(() => {
         filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }]
       })
       return result.canceled || !result.filePath ? null : result.filePath
-    }
+    },
+    updates
   })
 
   createWindow()
+
+  if (app.isPackaged) {
+    setTimeout(() => {
+      void updates.check()
+    }, 1500)
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

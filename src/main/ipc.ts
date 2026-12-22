@@ -5,11 +5,13 @@ import type { IpcMain } from 'electron'
 import type { WorkbenchApp } from '../core/app'
 import type { DatasetExportInput, ExcelExportTableInput } from '../core/data/excelExport'
 import { CHANNELS } from '../shared/channels'
+import type { UpdateService } from './updater'
 
 export interface IpcExtras {
   showItemInFolder(p: string): void
   /** 打开系统保存对话框；取消时返回 null。 */
   pickSavePath(defaultName: string): Promise<string | null>
+  updates: UpdateService
 }
 
 function ensureXlsxExtension(filePath: string): string {
@@ -203,4 +205,9 @@ export function registerIpc(
       return { canceled: false, ...result }
     }
   )
+
+  handle(CHANNELS.updates.getState, () => extras.updates.getState())
+  handle(CHANNELS.updates.check, () => extras.updates.check())
+  handle(CHANNELS.updates.download, () => extras.updates.download())
+  handle(CHANNELS.updates.install, () => extras.updates.install())
 }

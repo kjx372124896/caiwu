@@ -62,6 +62,12 @@ function stubWorkbench(): WorkbenchApi {
       exportDataset: vi.fn(),
       exportTable: vi.fn(),
     },
+    updates: {
+      getState: vi.fn().mockResolvedValue({ status: 'idle', currentVersion: '1.0.0' }),
+      check: vi.fn(),
+      download: vi.fn(),
+      install: vi.fn(),
+    },
   }
   window.workbench = api as unknown as WorkbenchApi
   return window.workbench

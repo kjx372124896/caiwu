@@ -73,5 +73,11 @@ export const CHANNELS = {
     removeBillAccountMapping: 'wb:data:removeBillAccountMapping',
     exportDataset: 'wb:data:exportDataset',
     exportTable: 'wb:data:exportTable'
+  },
+  updates: {
+    getState: 'wb:updates:getState',
+    check: 'wb:updates:check',
+    download: 'wb:updates:download',
+    install: 'wb:updates:install'
   }
 } as const satisfies ChannelTree

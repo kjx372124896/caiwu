@@ -1,5 +1,6 @@
 import { useEffect, useState, type JSX } from 'react'
 import { APP_INFO } from '../../core/info'
+import UpdateChecker from './components/UpdateChecker'
 import AccountsPage from './pages/AccountsPage'
 import CollectionPage from './pages/CollectionPage'
 import DataPage from './pages/DataPage'
@@ -51,6 +52,7 @@ export function App(): JSX.Element {
         })}
         <div className="sidebar-footer">
           <div>{`环境根目录：${profileRoot ?? '加载中…'}`}</div>
+          <UpdateChecker />
         </div>
       </nav>
       <main className="app-main">
