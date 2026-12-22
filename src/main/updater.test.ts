@@ -4,9 +4,10 @@ vi.mock('electron', () => ({
   app: { isPackaged: false, getVersion: () => '1.0.0' },
 }))
 
-vi.mock('electron-updater', () => ({
-  autoUpdater: {},
-}))
+vi.mock('electron-updater', () => {
+  const mod = { autoUpdater: {} }
+  return { default: mod, ...mod }
+})
 
 import { createUpdateService } from './updater'
 

@@ -1,6 +1,9 @@
 import { app } from 'electron'
-import { autoUpdater, type AppUpdater } from 'electron-updater'
+import electronUpdater, { type AppUpdater } from 'electron-updater'
 import type { UpdateState } from '../shared/updates'
+
+// electron-updater 是 CommonJS 包；打包后的主进程为 ESM，必须通过默认导入再解构。
+const { autoUpdater } = electronUpdater
 
 export interface UpdateService {
   getState(): UpdateState
