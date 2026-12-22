@@ -1,6 +1,7 @@
 import { monthPeriodRange } from './periodRange'
 
-export const DEFAULT_JST_EXPORT_FIELDS: readonly string[] = [
+/** 加入「订单退款金额」「退款状态」之前的默认导出字段（迁移 v10 用于识别旧默认配置）。 */
+export const LEGACY_JST_EXPORT_FIELDS: readonly string[] = [
   '内部订单号',
   '线上订单号',
   '店铺编号',
@@ -30,6 +31,13 @@ export const DEFAULT_JST_EXPORT_FIELDS: readonly string[] = [
   '店铺商品编码',
   '买家实付',
   '卖家实收',
+]
+
+export const DEFAULT_JST_EXPORT_FIELDS: readonly string[] = [
+  ...LEGACY_JST_EXPORT_FIELDS,
+  '订单退款金额',
+  '退款状态',
+  '店铺状态',
 ]
 
 export const DEFAULT_JST_EXPORT_FIELDS_TEXT: string = DEFAULT_JST_EXPORT_FIELDS.join(',')

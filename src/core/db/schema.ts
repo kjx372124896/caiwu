@@ -1,4 +1,8 @@
-import { DEFAULT_JST_EXPORT_FIELDS } from '../collection/items/jstExportConfig'
+import {
+  DEFAULT_JST_EXPORT_FIELDS,
+  DEFAULT_JST_EXPORT_FIELDS_TEXT,
+  LEGACY_JST_EXPORT_FIELDS,
+} from '../collection/items/jstExportConfig'
 import type { Db } from './database'
 
 export interface Migration {
@@ -91,6 +95,104 @@ function removeLegacyJstOrderFields(db: Db): void {
     JSON.stringify(nextColumns),
     JST_ORDERS_ITEM_ID,
   )
+}
+
+/**
+ * 迁移 v10：默认导出字段新增「订单退款金额」「退款状态」。已保存的
+ * jst-orders 绑定仍带着旧默认字段清单，这里仅当它恰好等于旧默认清单（或为空）
+ * 时替换为新默认清单；自定义字段清单保持不变。
+ */
+function upgradeJstOrdersRefundExportFields(db: Db): void {
+  const rows = db
+    .prepare('SELECT params_json FROM collection_bindings WHERE item_id = ?')
+    .all(JST_ORDERS_ITEM_ID) as { params_json: string }[]
+  const update = db.prepare('UPDATE collection_bindings SET params_json = ? WHERE item_id = ?')
+  for (const row of rows) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(row.params_json)
+    } catch {
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+    const params = parsed as Record<string, unknown>
+    if (typeof params.exportFields !== 'string') continue
+    const fields = params.exportFields
+      .split(/[,，;；\n]+/)
+      .map((part) => part.trim())
+      .filter((part) => part !== '')
+    const isLegacyDefault =
+      fields.length === LEGACY_JST_EXPORT_FIELDS.length &&
+      fields.every((field, index) => field === LEGACY_JST_EXPORT_FIELDS[index])
+    if (!isLegacyDefault && fields.length > 0) continue
+    params.exportFields = DEFAULT_JST_EXPORT_FIELDS_TEXT
+    update.run(JSON.stringify(params), JST_ORDERS_ITEM_ID)
+  }
+}
+
+/**
+ * 迁移 v11：兼容在 v10 之前手工只追加过「退款状态」的 jst-orders 绑定，
+ * 把它同样升级为包含「订单退款金额」「退款状态」的新默认清单；自定义清单保持不变。
+ */
+function upgradeJstOrdersPartialRefundExportFields(db: Db): void {
+  const expected = [...LEGACY_JST_EXPORT_FIELDS, '退款状态']
+  const rows = db
+    .prepare('SELECT params_json FROM collection_bindings WHERE item_id = ?')
+    .all(JST_ORDERS_ITEM_ID) as { params_json: string }[]
+  const update = db.prepare('UPDATE collection_bindings SET params_json = ? WHERE item_id = ?')
+  for (const row of rows) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(row.params_json)
+    } catch {
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+    const params = parsed as Record<string, unknown>
+    if (typeof params.exportFields !== 'string') continue
+    const fields = params.exportFields
+      .split(/[,，;；\n]+/)
+      .map((part) => part.trim())
+      .filter((part) => part !== '')
+    const isPartialDefault =
+      fields.length === expected.length && fields.every((field, index) => field === expected[index])
+    if (!isPartialDefault) continue
+    params.exportFields = DEFAULT_JST_EXPORT_FIELDS_TEXT
+    update.run(JSON.stringify(params), JST_ORDERS_ITEM_ID)
+  }
+}
+
+/**
+ * 迁移 v12：默认导出字段新增「店铺状态」，把仍等于上一版默认清单的
+ * jst-orders 绑定升级为最新默认清单；自定义清单保持不变。
+ */
+function upgradeJstOrdersStoreStatusExportField(db: Db): void {
+  const expected = [...LEGACY_JST_EXPORT_FIELDS, '订单退款金额', '退款状态']
+  const rows = db
+    .prepare('SELECT params_json FROM collection_bindings WHERE item_id = ?')
+    .all(JST_ORDERS_ITEM_ID) as { params_json: string }[]
+  const update = db.prepare('UPDATE collection_bindings SET params_json = ? WHERE item_id = ?')
+  for (const row of rows) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(row.params_json)
+    } catch {
+      continue
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+    const params = parsed as Record<string, unknown>
+    if (typeof params.exportFields !== 'string') continue
+    const fields = params.exportFields
+      .split(/[,，;；\n]+/)
+      .map((part) => part.trim())
+      .filter((part) => part !== '')
+    const isPreviousDefault =
+      fields.length === expected.length &&
+      fields.every((field, index) => field === expected[index])
+    if (!isPreviousDefault) continue
+    params.exportFields = DEFAULT_JST_EXPORT_FIELDS_TEXT
+    update.run(JSON.stringify(params), JST_ORDERS_ITEM_ID)
+  }
 }
 
 export const MIGRATIONS: Migration[] = [
@@ -290,5 +392,20 @@ ALTER TABLE collection_runs ADD COLUMN executor_account_id TEXT;
     sql: `
 ALTER TABLE wps_spreadsheets ADD COLUMN remark TEXT NOT NULL DEFAULT '';
 `,
+  },
+  {
+    version: 10,
+    sql: '',
+    up: upgradeJstOrdersRefundExportFields,
+  },
+  {
+    version: 11,
+    sql: '',
+    up: upgradeJstOrdersPartialRefundExportFields,
+  },
+  {
+    version: 12,
+    sql: '',
+    up: upgradeJstOrdersStoreStatusExportField,
   },
 ]

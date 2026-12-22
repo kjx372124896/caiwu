@@ -7,10 +7,13 @@ import {
 } from './jstExportConfig'
 
 describe('DEFAULT_JST_EXPORT_FIELDS', () => {
-  it('lists the 29 standard export fields in header order', () => {
-    expect(DEFAULT_JST_EXPORT_FIELDS).toHaveLength(29)
+  it('lists the 32 standard export fields in header order', () => {
+    expect(DEFAULT_JST_EXPORT_FIELDS).toHaveLength(32)
     expect(DEFAULT_JST_EXPORT_FIELDS[0]).toBe('内部订单号')
     expect(DEFAULT_JST_EXPORT_FIELDS).toContain('卖家实收')
+    expect(DEFAULT_JST_EXPORT_FIELDS).toContain('订单退款金额')
+    expect(DEFAULT_JST_EXPORT_FIELDS).toContain('退款状态')
+    expect(DEFAULT_JST_EXPORT_FIELDS).toContain('店铺状态')
   })
 
   it('builds the default text as a comma-joined field list', () => {

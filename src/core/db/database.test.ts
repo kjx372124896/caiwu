@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_JST_EXPORT_FIELDS } from '../collection/items/jstExportConfig'
+import { DEFAULT_JST_EXPORT_FIELDS, DEFAULT_JST_EXPORT_FIELDS_TEXT } from '../collection/items/jstExportConfig'
 import { quoteIdent, writeCollectionRows } from '../collection/tables'
 import { MIGRATIONS } from './schema'
 import { migrate, openDatabase, transaction } from './database'
@@ -13,7 +13,7 @@ describe('database', () => {
     for (const t of ['account_categories', 'category_fields', 'category_relations', 'accounts', 'account_field_values', 'account_links', 'collection_bindings', 'collection_batches', 'collection_runs', 'collection_item_tables', 'jst_orders', 'jst_refunds', 'stat_bindings', 'statistics_runs', 'statistics_results', 'statistics_exceptions', 'raw_files', 'settings', 'wps_spreadsheets'])
       expect(tables).toContain(t)
     const rows = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: number }[]
-    expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
+    expect(rows.map((r) => r.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
     const accountColumns = (db.prepare('PRAGMA table_info(accounts)').all() as { name: string }[]).map((r) => r.name)
     expect(accountColumns).toContain('default_login_url')
     const categoryColumns = (db.prepare('PRAGMA table_info(account_categories)').all() as { name: string }[]).map((r) => r.name)
@@ -147,5 +147,189 @@ describe('database', () => {
     migrate(db)
     expect(() => transaction(db, () => { db.exec("INSERT INTO settings(key, value) VALUES ('a', '1')"); throw new Error('boom') })).toThrow('boom')
     expect(db.prepare('SELECT COUNT(*) AS n FROM settings').get()).toEqual({ n: 0 })
+  })
+})
+
+describe('migration v10', () => {
+  const legacyDefaultFields = [
+    '内部订单号',
+    '线上订单号',
+    '店铺编号',
+    '店铺名称',
+    '平台站点',
+    '付款日期',
+    '状态',
+    '快递公司',
+    '快递单号',
+    '省份',
+    '城市',
+    '区县',
+    '买家留言',
+    '订单备注',
+    '旗帜',
+    '确认收货时间',
+    '买家实付金额',
+    '卖家实收金额',
+    '子订单编号',
+    '线上子订单编号',
+    '商品编码',
+    '商品名称',
+    '颜色及规格',
+    '数量',
+    '子订单状态',
+    '店铺款式编码',
+    '店铺商品编码',
+    '买家实付',
+    '卖家实收',
+  ].join(',')
+
+  function buildV9Database() {
+    const db = openDatabase(':memory:')
+    db.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
+    for (const migration of MIGRATIONS.filter((entry) => entry.version <= 9)) {
+      db.exec(migration.sql)
+      migration.up?.(db)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)').run(
+        migration.version,
+        'x',
+      )
+    }
+    return db
+  }
+
+  it('appends refund fields to saved Jushuitan order bindings that still use the old default list', () => {
+    const db = buildV9Database()
+    const insert = db.prepare(
+      `INSERT INTO collection_bindings (item_id, account_ids_json, params_json, enabled, updated_at)
+       VALUES (?, '[]', ?, 1, 'x')`,
+    )
+    insert.run('jst-orders', JSON.stringify({ exportFields: legacyDefaultFields }))
+    insert.run('alibaba-orders', JSON.stringify({ exportFields: legacyDefaultFields }))
+    db.prepare(
+      `INSERT INTO collection_bindings (item_id, account_ids_json, params_json, enabled, updated_at)
+       VALUES ('stat-item', '[]', ?, 1, 'x')`,
+    ).run(JSON.stringify({ exportFields: legacyDefaultFields }))
+    // 自定义字段清单不能被迁移改写
+    db.prepare(
+      `UPDATE collection_bindings SET params_json = ? WHERE item_id = 'alibaba-orders'`,
+    ).run(JSON.stringify({ exportFields: '内部订单号,店铺名称' }))
+
+    migrate(db)
+
+    const readParams = (itemId: string) =>
+      JSON.parse(
+        (
+          db
+            .prepare('SELECT params_json FROM collection_bindings WHERE item_id = ?')
+            .get(itemId) as { params_json: string }
+        ).params_json,
+      )
+    expect(readParams('jst-orders')).toEqual({ exportFields: DEFAULT_JST_EXPORT_FIELDS_TEXT })
+    expect(readParams('alibaba-orders')).toEqual({ exportFields: '内部订单号,店铺名称' })
+    expect(readParams('stat-item')).toEqual({ exportFields: legacyDefaultFields })
+    db.close()
+  })
+
+  it('leaves custom Jushuitan order field lists and other params untouched', () => {
+    const db = buildV9Database()
+    db.prepare(
+      `INSERT INTO collection_bindings (item_id, account_ids_json, params_json, enabled, updated_at)
+       VALUES ('jst-orders', '[]', ?, 1, 'x')`,
+    ).run(JSON.stringify({ exportFields: '内部订单号,店铺名称' }))
+
+    migrate(db)
+
+    const params = JSON.parse(
+      (
+        db.prepare("SELECT params_json FROM collection_bindings WHERE item_id = 'jst-orders'").get() as {
+          params_json: string
+        }
+      ).params_json,
+    )
+    expect(params).toEqual({ exportFields: '内部订单号,店铺名称' })
+    db.close()
+  })
+
+  it('upgrades a saved list that only appended refund status to the new default', () => {
+    const db = buildV9Database()
+    const partial = `${legacyDefaultFields},退款状态`
+    db.prepare(
+      `INSERT INTO collection_bindings (item_id, account_ids_json, params_json, enabled, updated_at)
+       VALUES ('jst-orders', '[]', ?, 1, 'x')`,
+    ).run(JSON.stringify({ exportFields: partial }))
+
+    migrate(db)
+
+    const params = JSON.parse(
+      (
+        db.prepare("SELECT params_json FROM collection_bindings WHERE item_id = 'jst-orders'").get() as {
+          params_json: string
+        }
+      ).params_json,
+    )
+    expect(params).toEqual({ exportFields: DEFAULT_JST_EXPORT_FIELDS_TEXT })
+    db.close()
+  })
+})
+
+describe('migration v12', () => {
+  const v11DefaultFields = [...DEFAULT_JST_EXPORT_FIELDS.filter((field) => field !== '店铺状态')].join(',')
+
+  function buildV11Database() {
+    const db = openDatabase(':memory:')
+    db.exec('CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
+    for (const migration of MIGRATIONS.filter((entry) => entry.version <= 11)) {
+      db.exec(migration.sql)
+      migration.up?.(db)
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)').run(
+        migration.version,
+        'x',
+      )
+    }
+    return db
+  }
+
+  it('appends store status to saved Jushuitan order bindings using the previous default list', () => {
+    const db = buildV11Database()
+    const insert = db.prepare(
+      `INSERT INTO collection_bindings (item_id, account_ids_json, params_json, enabled, updated_at)
+       VALUES (?, '[]', ?, 1, 'x')`,
+    )
+    insert.run('jst-orders', JSON.stringify({ exportFields: v11DefaultFields }))
+    insert.run('alibaba-orders', JSON.stringify({ exportFields: v11DefaultFields }))
+
+    migrate(db)
+
+    const readParams = (itemId: string) =>
+      JSON.parse(
+        (
+          db
+            .prepare('SELECT params_json FROM collection_bindings WHERE item_id = ?')
+            .get(itemId) as { params_json: string }
+        ).params_json,
+      )
+    expect(readParams('jst-orders')).toEqual({ exportFields: DEFAULT_JST_EXPORT_FIELDS_TEXT })
+    expect(readParams('alibaba-orders')).toEqual({ exportFields: v11DefaultFields })
+    db.close()
+  })
+
+  it('leaves custom Jushuitan order field lists untouched', () => {
+    const db = buildV11Database()
+    db.prepare(
+      `INSERT INTO collection_bindings (item_id, account_ids_json, params_json, enabled, updated_at)
+       VALUES ('jst-orders', '[]', ?, 1, 'x')`,
+    ).run(JSON.stringify({ exportFields: '内部订单号,店铺名称' }))
+
+    migrate(db)
+
+    const params = JSON.parse(
+      (
+        db.prepare("SELECT params_json FROM collection_bindings WHERE item_id = 'jst-orders'").get() as {
+          params_json: string
+        }
+      ).params_json,
+    )
+    expect(params).toEqual({ exportFields: '内部订单号,店铺名称' })
+    db.close()
   })
 })
