@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -187,6 +188,77 @@ describe('raw file ingestion', () => {
           WHERE rf."是否当前" = 1 AND t."账号编号" = 'acc-ver'`,
       ),
     ).toBe(2)
+  })
+
+  it('rejects ingesting a stored raw file whose path escapes the data dir', async () => {
+    const content = JSON.stringify([{ 内部订单号: 9, 店铺名称: '越界店', 卖家实收: 9, SKU: 'E1' }])
+    const src = makeJsonFile(content, 'escape.json')
+    const sha256 = createHash('sha256').update(content, 'utf8').digest('hex')
+    ctx.db
+      .prepare(
+        `INSERT INTO "原始文件"
+           ("编号","存储路径","原始文件名","哈希","来源","账期","所属类型","所属编号","所属名称",
+            "版本批次编号","是否当前","解析状态","采集时间")
+         VALUES ('rf-escape-ingest','../outside.json','escape.json',?,'jst-orders','2026-11','account','acc-escape-ingest','越界店','batch-escape-ingest',1,'done','2026-12-19T00:00:00.000Z')`,
+      )
+      .run(sha256)
+    const outsidePath = resolve(dataDir, '..', 'outside.json')
+    expect(existsSync(outsidePath)).toBe(false)
+
+    await expect(
+      ingest(src, { accountId: 'acc-escape-ingest', accountName: '越界店' }),
+    ).rejects.toThrow('原始文件路径超出数据目录')
+
+    expect(existsSync(outsidePath)).toBe(false)
+    expect(countRows(`SELECT COUNT(*) AS n FROM "采集数据表"`)).toBe(0)
+    const raw = ctx.db
+      .prepare(`SELECT "解析状态" FROM "原始文件" WHERE "编号" = 'rf-escape-ingest'`)
+      .get() as { 解析状态: string } | undefined
+    expect(raw?.解析状态).toBe('done')
+  })
+
+  it('promotes an earlier version back to current when its content is re-imported', async () => {
+    const first = await ingest(
+      makeJsonFile([{ 内部订单号: 1, 店铺名称: 'A', 卖家实收: 10, SKU: 'A1' }]),
+      { accountId: 'acc-promote', accountName: '回归店' },
+    )
+    const second = await ingest(
+      makeJsonFile([{ 内部订单号: 2, 店铺名称: 'A', 卖家实收: 20, SKU: 'B1' }]),
+      { accountId: 'acc-promote', accountName: '回归店' },
+    )
+    const third = await ingest(
+      makeJsonFile([{ 内部订单号: 1, 店铺名称: 'A', 卖家实收: 10, SKU: 'A1' }]),
+      { accountId: 'acc-promote', accountName: '回归店' },
+    )
+    expect(third.rawFile.id).toBe(first.rawFile.id)
+    expect(third.rawFile.isCurrent).toBe(true)
+    expect(third.parseStatus).toBe('done')
+    expect(third.rowCount).toBe(1)
+
+    const versions = ctx.db
+      .prepare(
+        `SELECT "编号","是否当前" FROM "原始文件" WHERE "所属编号" = 'acc-promote' ORDER BY "序号"`,
+      )
+      .all() as { 编号: string; 是否当前: number }[]
+    expect(versions).toEqual([
+      { 编号: first.rawFile.id, 是否当前: 1 },
+      { 编号: second.rawFile.id, 是否当前: 0 },
+    ])
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM "原始文件" WHERE "所属编号" = 'acc-promote' AND "是否当前" = 1`,
+      ),
+    ).toBe(1)
+    const currentRows = ctx.db
+      .prepare(
+        `SELECT t."原始文件编号","内部订单号","卖家实收" FROM "聚水潭订单明细" t
+           JOIN "原始文件" rf ON rf."编号" = t."原始文件编号"
+          WHERE rf."是否当前" = 1 AND t."账号编号" = 'acc-promote' ORDER BY t."行序号"`,
+      )
+      .all() as Record<string, unknown>[]
+    expect(currentRows).toEqual([
+      { 原始文件编号: first.rawFile.id, 内部订单号: '1', 卖家实收: '10' },
+    ])
   })
 
   it('reports bad JSON as parse failure without writing rows', async () => {

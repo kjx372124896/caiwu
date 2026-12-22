@@ -127,6 +127,13 @@ function findRawFile(
   return row ? mapRawFile(row) : null
 }
 
+function resolveStoredRawFilePath(dataDir: string, storedPath: string): string {
+  const root = resolve(dataDir)
+  const absolutePath = resolve(root, ...storedPath.split('/'))
+  if (!isPathInside(root, absolutePath)) throw new Error('原始文件路径超出数据目录')
+  return absolutePath
+}
+
 function markParseStatus(db: Db, id: string, status: 'done' | 'failed'): void {
   db.prepare(`UPDATE "原始文件" SET "解析状态" = ? WHERE "编号" = ?`).run(status, id)
 }
@@ -312,7 +319,20 @@ async function ingestResolvedFile(
       }) ?? rawFile
   }
 
-  const filePath = join(dataDir, ...rawFile.path.split('/'))
+  const filePath = resolveStoredRawFilePath(dataDir, rawFile.path)
+
+  if (!rawFile.isCurrent) {
+    const matchedId = rawFile.id
+    transaction(db, () => {
+      db.prepare(
+        `UPDATE "原始文件" SET "是否当前" = 0
+          WHERE "来源" = ? AND "账期" = ? AND "所属类型" = ? AND "所属编号" = ? AND "是否当前" = 1`,
+      ).run(input.source, input.period, input.ownerType, input.ownerId)
+      db.prepare(`UPDATE "原始文件" SET "是否当前" = 1 WHERE "编号" = ?`).run(matchedId)
+    })
+    rawFile = { ...rawFile, isCurrent: true }
+  }
+
   if (!existsSync(filePath)) {
     mkdirSync(dirname(filePath), { recursive: true })
     await copyFile(input.sourceFile, filePath)
@@ -488,9 +508,7 @@ export function getRawFileDownload(
     .prepare(`SELECT "存储路径","原始文件名" FROM "原始文件" WHERE "编号" = ?`)
     .get(id) as { 存储路径: string; 原始文件名: string } | undefined
   if (!row) throw new Error(`原始文件不存在：${id}`)
-  const root = resolve(dataDir)
-  const absolutePath = resolve(root, ...row.存储路径.split('/'))
-  if (!isPathInside(root, absolutePath)) throw new Error('原始文件路径超出数据目录')
+  const absolutePath = resolveStoredRawFilePath(dataDir, row.存储路径)
   if (!existsSync(absolutePath)) throw new Error(`原始文件不存在：${id}`)
   return {
     absolutePath,

@@ -175,7 +175,7 @@ export interface WorkbenchApp {
     datasets(): Promise<DatasetDef[]>
     queryDataset(input: { datasetId: string } & DatasetQueryInput): Promise<DatasetQueryResult>
     listRawFiles(filter?: { period?: string; source?: string }): Promise<RawFileInfo[]>
-    /** Downloads the raw file into the local cache and resolves its cached path. */
+    /** Resolves the local raw file path (inside the data dir) for revealing in the OS file manager. */
     revealRawFile(id: string): Promise<string>
     importManualBill(input: {
       datasetId: string
