@@ -3,10 +3,17 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { IpcMain } from 'electron'
 import type { WorkbenchApp } from '../core/app'
+import type { DatasetExportInput, ExcelExportTableInput } from '../core/data/excelExport'
 import { CHANNELS } from '../shared/channels'
 
 export interface IpcExtras {
   showItemInFolder(p: string): void
+  /** 打开系统保存对话框；取消时返回 null。 */
+  pickSavePath(defaultName: string): Promise<string | null>
+}
+
+function ensureXlsxExtension(filePath: string): string {
+  return /\.xlsx$/i.test(filePath) ? filePath : `${filePath}.xlsx`
 }
 
 export function registerIpc(
@@ -162,49 +169,38 @@ export function registerIpc(
     (input: Parameters<WorkbenchApp['data']['removeBillAccountMapping']>[0]) =>
       app.data.removeBillAccountMapping(input)
   )
-
-  handle(CHANNELS.statistics.items, () => app.statistics.items())
-  handle(CHANNELS.statistics.bindings, () => app.statistics.bindings())
   handle(
-    CHANNELS.statistics.saveBinding,
-    (itemId: string, input: Parameters<WorkbenchApp['statistics']['saveBinding']>[1]) =>
-      app.statistics.saveBinding(itemId, input)
-  )
-  handle(CHANNELS.statistics.run, (input: { period: string }) => app.statistics.run(input))
-  handle(CHANNELS.statistics.latest, (itemId: string, period: string) =>
-    app.statistics.latest(itemId, period)
-  )
-  handle(CHANNELS.statistics.procurementReconciliation, (period: string) =>
-    app.statistics.procurementReconciliation(period)
-  )
-  handle(CHANNELS.statistics.alipayReconciliation, (period: string) =>
-    app.statistics.alipayReconciliation(period)
-  )
-  handle(CHANNELS.statistics.jstReconciliation, () => app.statistics.jstReconciliation())
-  handle(
-    CHANNELS.statistics.saveAlipayManualMatch,
-    (input: Parameters<WorkbenchApp['statistics']['saveAlipayManualMatch']>[0]) =>
-      app.statistics.saveAlipayManualMatch(input)
+    CHANNELS.data.exportDataset,
+    async (input: { fileName: string } & DatasetExportInput) => {
+      if (!input || typeof input.datasetId !== 'string' || typeof input.fileName !== 'string') {
+        throw new Error('无效的导出参数')
+      }
+      const chosen = await extras.pickSavePath(input.fileName)
+      if (!chosen) return { canceled: true }
+      const { fileName: _fileName, ...rest } = input
+      const filePath = ensureXlsxExtension(chosen)
+      const result = await app.data.exportDataset({ ...rest, filePath })
+      return { canceled: false, ...result }
+    }
   )
   handle(
-    CHANNELS.statistics.removeAlipayManualMatch,
-    (input: Parameters<WorkbenchApp['statistics']['removeAlipayManualMatch']>[0]) =>
-      app.statistics.removeAlipayManualMatch(input)
-  )
-  handle(
-    CHANNELS.statistics.saveRegistrationManualMatch,
-    (input: Parameters<WorkbenchApp['statistics']['saveRegistrationManualMatch']>[0]) =>
-      app.statistics.saveRegistrationManualMatch(input)
-  )
-  handle(
-    CHANNELS.statistics.removeRegistrationManualMatch,
-    (input: Parameters<WorkbenchApp['statistics']['removeRegistrationManualMatch']>[0]) =>
-      app.statistics.removeRegistrationManualMatch(input)
-  )
-
-  handle(
-    CHANNELS.exceptions.setDisposition,
-    (id: number, input: Parameters<WorkbenchApp['exceptions']['setDisposition']>[1]) =>
-      app.exceptions.setDisposition(id, input)
+    CHANNELS.data.exportTable,
+    async (input: { fileName: string } & ExcelExportTableInput) => {
+      if (
+        !input ||
+        typeof input.fileName !== 'string' ||
+        typeof input.sheetName !== 'string' ||
+        !Array.isArray(input.columns) ||
+        !Array.isArray(input.rows)
+      ) {
+        throw new Error('无效的导出参数')
+      }
+      const chosen = await extras.pickSavePath(input.fileName)
+      if (!chosen) return { canceled: true }
+      const { fileName: _fileName, ...rest } = input
+      const filePath = ensureXlsxExtension(chosen)
+      const result = await app.data.exportTable({ ...rest, filePath })
+      return { canceled: false, ...result }
+    }
   )
 }

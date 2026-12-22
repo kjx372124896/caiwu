@@ -138,9 +138,6 @@ function deletePurchaseAlipayCategory(db: Db): void {
         ).run(nextCategory, JSON.stringify(nextIds), binding.item_id)
       }
     }
-    db.prepare('UPDATE stat_bindings SET store_category_id = NULL WHERE store_category_id = ?').run(
-      category.id,
-    )
     db.prepare('DELETE FROM account_categories WHERE id = ?').run(category.id)
   }
 }
@@ -379,11 +376,8 @@ export function createCategoryService(
       const collectionBindings = db
         .prepare('SELECT COUNT(*) AS n FROM collection_bindings WHERE category_id = ?')
         .get(id) as unknown as { n: number }
-      const statBindings = db
-        .prepare('SELECT COUNT(*) AS n FROM stat_bindings WHERE store_category_id = ?')
-        .get(id) as unknown as { n: number }
-      if (Number(collectionBindings.n) > 0 || Number(statBindings.n) > 0) {
-        throw new Error('该分类仍被采集项或统计项绑定，请先解除绑定')
+      if (Number(collectionBindings.n) > 0) {
+        throw new Error('该分类仍被采集项绑定，请先解除绑定')
       }
 
       db.prepare(

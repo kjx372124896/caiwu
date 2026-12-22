@@ -91,9 +91,10 @@ export function listDatasets(db: Db): DatasetDef[] {
   return out
 }
 
-export function queryDataset(
+function runQuery(
   db: Db,
   input: { datasetId: string } & DatasetQueryInput,
+  allRows: boolean,
 ): DatasetQueryResult {
   const meta = getCollectionTableMeta(db, input.datasetId)
   if (!meta) {
@@ -151,16 +152,40 @@ export function queryDataset(
   const selectColumns = meta.columns
     .map((column) => `t.${quoteIdent(column.物理列名)} AS ${quoteIdent(column.原始表头)}`)
     .join(', ')
-  const limit = normalizeLimit(input.limit)
-  const offset = normalizeOffset(input.offset)
-  const rows = db
-    .prepare(
-      `SELECT ${selectColumns} ${fromSql}
-        WHERE ${whereSql}
-        ORDER BY t."行序号" DESC
-        LIMIT ? OFFSET ?`,
-    )
-    .all(...params, limit, offset) as unknown as Record<string, string | number | null>[]
+  const rows = allRows
+    ? (db
+        .prepare(
+          `SELECT ${selectColumns} ${fromSql}
+            WHERE ${whereSql}
+            ORDER BY t."行序号" DESC`,
+        )
+        .all(...params) as unknown as Record<string, string | number | null>[])
+    : (db
+        .prepare(
+          `SELECT ${selectColumns} ${fromSql}
+            WHERE ${whereSql}
+            ORDER BY t."行序号" DESC
+            LIMIT ? OFFSET ?`,
+        )
+        .all(...params, normalizeLimit(input.limit), normalizeOffset(input.offset)) as unknown as Record<
+        string,
+        string | number | null
+      >[])
 
   return { columns, rows: rows.map((row) => ({ ...row })), total }
+}
+
+export function queryDataset(
+  db: Db,
+  input: { datasetId: string } & DatasetQueryInput,
+): DatasetQueryResult {
+  return runQuery(db, input, false)
+}
+
+/** 导出时使用：应用相同的账期/关键词/列过滤，但不分页，返回全部匹配行。 */
+export function queryDatasetAll(
+  db: Db,
+  input: { datasetId: string } & Omit<DatasetQueryInput, 'limit' | 'offset'>,
+): DatasetQueryResult {
+  return runQuery(db, input, true)
 }

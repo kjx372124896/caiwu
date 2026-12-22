@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { join } from 'node:path'
 import { createWorkbenchApp, type WorkbenchApp } from '../core/app'
 import { registerIpc } from './ipc'
@@ -35,7 +35,14 @@ app.whenReady().then(() => {
 
   workbenchApp = createWorkbenchApp({ dataDir, defaultProfileRoot })
   registerIpc(ipcMain, workbenchApp, {
-    showItemInFolder: (p) => shell.showItemInFolder(p)
+    showItemInFolder: (p) => shell.showItemInFolder(p),
+    pickSavePath: async (defaultName) => {
+      const result = await dialog.showSaveDialog({
+        defaultPath: join(app.getPath('documents'), defaultName),
+        filters: [{ name: 'Excel 工作簿', extensions: ['xlsx'] }]
+      })
+      return result.canceled || !result.filePath ? null : result.filePath
+    }
   })
 
   createWindow()

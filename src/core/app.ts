@@ -33,14 +33,8 @@ import type {
   ScriptResult,
   WpsSpreadsheetInspectResult,
 } from './collection/types'
-import {
-  listDatasets,
-  queryDataset,
-  type DatasetDef,
-  type DatasetQueryInput,
-  type DatasetQueryResult,
-  type RawFileInfo,
-} from './data/datasets'
+import { listDatasets, queryDataset, type DatasetDef, type DatasetQueryInput, type DatasetQueryResult, type RawFileInfo } from './data/datasets'
+import { exportDatasetToFile, writeExcelFile, type DatasetExportInput, type ExcelExportTableInput } from './data/excelExport'
 import {
   getRawFileDownload,
   hasAccountData,
@@ -57,16 +51,6 @@ import {
 import type { BillAccountMapping } from './imports/accountMappings'
 import { migrate, openDatabase } from './db/database'
 import { readLocalConfig, writeLocalConfig } from './settings/localConfig'
-import { computeStatisticItem } from './statistics/compute'
-import { loadJstReconciliation } from './statistics/jstReconciliationStore'
-import { loadAlipayReconciliation } from './statistics/alipayReconciliationStore'
-import {
-  loadProcurementReconciliation,
-  removeAlipayManualMatch,
-  removeRegistrationManualMatch,
-  saveAlipayManualMatch,
-  saveRegistrationManualMatch,
-} from './statistics/procurementReconciliationStore'
 import { ensureBuiltInWpsAccount } from './accounts/wpsAccount'
 import { WPS_ACCOUNT_ID } from './accounts/wpsConstants'
 import {
@@ -78,32 +62,6 @@ import { WPS_PURCHASE_ITEM_ID, wpsPurchaseParamsSchema } from './collection/item
 import { buildWpsInspectSpreadsheetScript } from './collection/items/wpsPurchaseRegistrationScript'
 import { createEgoCli, type EgoCli } from './profiles/egoCli'
 import { createProfileBrowser, type ProfileBrowser } from './profiles/profileBrowser'
-import {
-  createStatisticsBindings,
-  type StatBinding,
-  type StatisticsBindings,
-} from './statistics/bindings'
-import { BUILTIN_STAT_ITEMS } from './statistics/items/index'
-import { createStatisticsRegistry } from './statistics/registry'
-import {
-  getLatestStatRun,
-  runStatistic,
-  setExceptionDisposition,
-  type Disposition,
-  type LatestStatRun,
-} from './statistics/runner'
-import type { StatItemInfo } from './statistics/types'
-import type { JstReconciliationResult } from './statistics/jstReconciliation'
-import type { AlipayReconciliationResult } from './statistics/alipayReconciliation'
-import type {
-  ProcurementReconciliationResult,
-  RemoveAlipayManualMatchInput,
-  RemoveRegistrationManualMatchInput,
-  SaveAlipayManualMatchInput,
-  SaveRegistrationManualMatchInput,
-} from './statistics/procurementReconciliation'
-
-const PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/
 
 export interface WorkbenchApp {
   settings: {
@@ -192,33 +150,12 @@ export interface WorkbenchApp {
       datasetId: string
       accountId: string
     }): Promise<void>
-  }
-  statistics: {
-    items(): StatItemInfo[]
-    bindings(): StatBinding[]
-    saveBinding(
-      itemId: string,
-      input: Parameters<StatisticsBindings['save']>[1],
-    ): StatBinding
-    run(input: { period: string }): Promise<{ runIds: Record<string, string> }>
-    latest(itemId: string, period: string): LatestStatRun | null
-    procurementReconciliation(period: string): Promise<ProcurementReconciliationResult>
-    alipayReconciliation(period: string): Promise<AlipayReconciliationResult>
-    jstReconciliation(): Promise<JstReconciliationResult>
-    saveAlipayManualMatch(input: SaveAlipayManualMatchInput): Promise<ProcurementReconciliationResult>
-    removeAlipayManualMatch(input: RemoveAlipayManualMatchInput): Promise<ProcurementReconciliationResult>
-    saveRegistrationManualMatch(
-      input: SaveRegistrationManualMatchInput,
-    ): Promise<ProcurementReconciliationResult>
-    removeRegistrationManualMatch(
-      input: RemoveRegistrationManualMatchInput,
-    ): Promise<ProcurementReconciliationResult>
-  }
-  exceptions: {
-    setDisposition(
-      id: number,
-      input: { disposition: Disposition; note?: string; handledBy?: string },
-    ): void
+    exportDataset(
+      input: DatasetExportInput & { filePath: string },
+    ): Promise<{ filePath: string; rowCount: number }>
+    exportTable(
+      input: ExcelExportTableInput & { filePath: string },
+    ): Promise<{ filePath: string; rowCount: number }>
   }
   dataDir(): string
   close(): void
@@ -273,9 +210,6 @@ export function createWorkbenchApp(options: {
 
   const collectionRegistry = createCollectionRegistry()
   for (const item of BUILTIN_COLLECTION_ITEMS) collectionRegistry.register(item)
-
-  const statisticsRegistry = createStatisticsRegistry()
-  for (const item of BUILTIN_STAT_ITEMS) statisticsRegistry.register(item)
 
   const defaultRunScript = async (item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> =>
     (await runEgoScript({ script: item.buildScript(ctx) })).result
@@ -358,51 +292,6 @@ export function createWorkbenchApp(options: {
   }
   const assertAccountNotRemoving = (id: string): void => {
     if (removingAccounts.has(id)) throw new Error('账号正在删除，请等待完成')
-  }
-
-  const statisticsBindings = createStatisticsBindings(db, statisticsRegistry, { now })
-
-  const saveStatBinding: WorkbenchApp['statistics']['saveBinding'] = (itemId, input) => {
-    if (input.storeCategoryId !== null && input.storeCategoryId !== undefined) {
-      categories.get(input.storeCategoryId)
-    }
-    return statisticsBindings.save(itemId, input)
-  }
-
-  const runStatistics: WorkbenchApp['statistics']['run'] = async (input) => {
-    const period = input?.period
-    if (typeof period !== 'string' || !PERIOD_RE.test(period)) {
-      throw new Error(`无效的账期：${String(period)}`)
-    }
-    const runIds: Record<string, string> = {}
-    for (const binding of statisticsBindings.list()) {
-      if (!binding.enabled || !binding.storeCategoryId) continue
-      const item = statisticsRegistry.get(binding.itemId)
-      const stores = accounts
-        .list({ categoryId: binding.storeCategoryId })
-        .map((account) => ({ id: account.id, name: account.name }))
-      try {
-        const { runId } = await runStatistic(
-          db,
-          item,
-          { period, params: binding.params, stores },
-          {
-            compute: (computeInput) =>
-              computeStatisticItem(db, item, {
-                period: computeInput.period,
-                params: computeInput.params,
-                stores: computeInput.stores,
-              }),
-            now,
-            newId,
-          },
-        )
-        runIds[item.id] = runId
-      } catch {
-        // runStatistic records the failed run itself; keep going with the remaining items.
-      }
-    }
-    return { runIds }
   }
 
   return {
@@ -509,23 +398,14 @@ export function createWorkbenchApp(options: {
       listBillAccountMappings: async (datasetId) => listBillAccountMappings(db, datasetId),
       saveBillAccountMapping: async (input) => saveBillAccountMapping(db, input, now()),
       removeBillAccountMapping: async (input) => removeBillAccountMapping(db, input),
-    },
-    statistics: {
-      items: () => statisticsRegistry.listInfo(),
-      bindings: () => statisticsBindings.list(),
-      saveBinding: saveStatBinding,
-      run: runStatistics,
-      latest: (itemId, period) => getLatestStatRun(db, itemId, period),
-      procurementReconciliation: (period) => loadProcurementReconciliation(db, period),
-      alipayReconciliation: (period) => loadAlipayReconciliation(db, period),
-      jstReconciliation: () => loadJstReconciliation(db),
-      saveAlipayManualMatch: (input) => saveAlipayManualMatch(db, input),
-      removeAlipayManualMatch: (input) => removeAlipayManualMatch(db, input),
-      saveRegistrationManualMatch: (input) => saveRegistrationManualMatch(db, input),
-      removeRegistrationManualMatch: (input) => removeRegistrationManualMatch(db, input),
-    },
-    exceptions: {
-      setDisposition: (id, input) => setExceptionDisposition(db, id, input, now),
+      exportDataset: async (input) => {
+        const rowCount = await exportDatasetToFile(db, input)
+        return { filePath: input.filePath, rowCount }
+      },
+      exportTable: async (input) => {
+        const rowCount = await writeExcelFile(input.filePath, input)
+        return { filePath: input.filePath, rowCount }
+      },
     },
     dataDir: () => dataDir,
     close: () => db.close(),

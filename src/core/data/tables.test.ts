@@ -25,6 +25,9 @@ const CHINESE_BUSINESS_TABLES = [
   '采集数据表',
   '采集数据表列',
   '支付宝账单账号映射',
+]
+
+const REMOVED_STATISTICS_TABLES = [
   '手工支付宝匹配',
   '手工支付宝匹配订单',
   '手工登记匹配',
@@ -51,6 +54,7 @@ describe('local chinese business tables migration', () => {
     migrate(db)
     const names = tableNames(db)
     for (const table of CHINESE_BUSINESS_TABLES) expect(names).toContain(table)
+    for (const table of REMOVED_STATISTICS_TABLES) expect(names).not.toContain(table)
     expect(names).toContain('accounts')
     expect(names).toContain('collection_runs')
     db.close()
@@ -84,7 +88,7 @@ describe('local chinese business tables migration', () => {
       ).run()
       db.close()
 
-      // 第一次打开升级到 v13
+      // 第一次打开升级到最新版本
       db = openDatabase(file)
       migrate(db)
       migrate(db)
@@ -99,9 +103,10 @@ describe('local chinese business tables migration', () => {
       ).toEqual({ item_id: 'jst-orders', params_json: '{"exportFields":"内部订单号"}' })
       const names = tableNames(db)
       for (const table of CHINESE_BUSINESS_TABLES) expect(names).toContain(table)
+      for (const table of REMOVED_STATISTICS_TABLES) expect(names).not.toContain(table)
       expect(
         db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(),
-      ).toEqual({ version: 13 })
+      ).toEqual({ version: 14 })
       db.close()
 
       // 第二次打开不重复执行迁移、不报错
@@ -112,7 +117,7 @@ describe('local chinese business tables migration', () => {
       })
       expect(
         db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get(),
-      ).toEqual({ version: 13 })
+      ).toEqual({ version: 14 })
       db.close()
     } finally {
       rmSync(dir, { recursive: true, force: true })

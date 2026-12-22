@@ -5,6 +5,7 @@ import type {
   DatasetQueryResult,
   RawFileInfo,
 } from '../../../core/data/datasets'
+import type { ExportColumn } from '../../../core/data/excelExport'
 import type {
   CollectionBatch,
   CollectionBatchSummary,
@@ -38,6 +39,40 @@ const RUN_STATUS_LABELS: Record<CollectionRun['status'], string> = {
   success: '成功',
   failed: '失败',
   login_required: '需重新登录',
+}
+
+const RAW_FILE_EXPORT_COLUMNS: ExportColumn[] = [
+  { key: 'period', label: '账期' },
+  { key: 'source', label: '来源' },
+  { key: 'ownerName', label: '所属账号' },
+  { key: 'fileName', label: '文件名' },
+  { key: 'importedAt', label: '采集时间' },
+  { key: 'version', label: '版本' },
+  { key: 'parseStatus', label: '解析状态' },
+]
+
+const BATCH_EXPORT_COLUMNS: ExportColumn[] = [
+  { key: 'id', label: '批次' },
+  { key: 'period', label: '账期' },
+  { key: 'startedAt', label: '开始时间' },
+  { key: 'finishedAt', label: '完成时间' },
+  { key: 'total', label: '总数' },
+  { key: 'succeeded', label: '成功' },
+  { key: 'failed', label: '失败' },
+  { key: 'loginRequired', label: '需登录' },
+]
+
+const BATCH_RUN_EXPORT_COLUMNS: ExportColumn[] = [
+  { key: 'item', label: '采集项' },
+  { key: 'account', label: '账号' },
+  { key: 'status', label: '状态' },
+  { key: 'message', label: '信息' },
+  { key: 'rowCounts', label: '行数摘要' },
+  { key: 'parseErrors', label: '解析错误' },
+]
+
+function exportNoticeText(filePath: string, rowCount: number): string {
+  return `已导出 ${rowCount} 条到 ${filePath}`
 }
 
 function errorMessage(err: unknown): string {
@@ -139,6 +174,8 @@ function DatasetsView(): JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [importTarget, setImportTarget] = useState<DatasetDef | null>(null)
   const [mappingTarget, setMappingTarget] = useState<DatasetDef | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [exportNotice, setExportNotice] = useState<string | null>(null)
 
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
@@ -281,6 +318,30 @@ function DatasetsView(): JSX.Element {
     void runQuery(selected, appliedPeriod, appliedKeyword, offset + PAGE_SIZE)
   }
 
+  const handleExport = async (): Promise<void> => {
+    if (!selected || visibleColumnKeys.length === 0) return
+    setExporting(true)
+    setError(null)
+    setExportNotice(null)
+    try {
+      const exported = await window.workbench.data.exportDataset({
+        fileName: `${selected.title}.xlsx`,
+        datasetId: selected.id,
+        title: selected.title,
+        period: appliedPeriod || undefined,
+        keyword: appliedKeyword || undefined,
+        columns: visibleColumnKeys,
+      })
+      if (!exported.canceled) {
+        setExportNotice(exportNoticeText(exported.filePath, exported.rowCount))
+      }
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err))
+    } finally {
+      if (mountedRef.current) setExporting(false)
+    }
+  }
+
   const selectedColumns = selected?.columns ?? []
   const columns = result?.columns ?? selectedColumns
   const visibleColumns = columns.filter((column) => !hiddenKeys.includes(column.key))
@@ -371,6 +432,14 @@ function DatasetsView(): JSX.Element {
                       </button>
                     </>
                   )}
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    disabled={exporting || visibleColumns.length === 0}
+                    onClick={() => void handleExport()}
+                  >
+                    {exporting ? '导出中…' : '导出 Excel'}
+                  </button>
                   <ColumnSettings
                     columns={columns}
                     visibleKeys={visibleColumnKeys}
@@ -378,6 +447,12 @@ function DatasetsView(): JSX.Element {
                   />
                 </div>
               </header>
+
+              {exportNotice && (
+                <div className="export-notice" role="status">
+                  {exportNotice}
+                </div>
+              )}
 
               <form className="toolbar dataset-toolbar" onSubmit={handleSearch}>
                 <label htmlFor="dataset-period">账期</label>
@@ -574,6 +649,8 @@ function DatasetsView(): JSX.Element {
 function RawFilesView(): JSX.Element {
   const [files, setFiles] = useState<RawFileInfo[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [exportNotice, setExportNotice] = useState<string | null>(null)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -602,6 +679,36 @@ function RawFilesView(): JSX.Element {
     }
   }
 
+  const handleExport = async (): Promise<void> => {
+    setExporting(true)
+    setError(null)
+    setExportNotice(null)
+    try {
+      const rows = files.map((file) => ({
+        period: file.period,
+        source: file.source,
+        ownerName: file.ownerName,
+        fileName: baseName(file.path),
+        importedAt: formatTime(file.importedAt),
+        version: file.isCurrent ? '当前' : '历史',
+        parseStatus: PARSE_STATUS_LABELS[file.parseStatus],
+      }))
+      const exported = await window.workbench.data.exportTable({
+        fileName: '原始报表.xlsx',
+        sheetName: '原始报表',
+        columns: RAW_FILE_EXPORT_COLUMNS,
+        rows,
+      })
+      if (!exported.canceled) {
+        setExportNotice(exportNoticeText(exported.filePath, exported.rowCount))
+      }
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err))
+    } finally {
+      if (mountedRef.current) setExporting(false)
+    }
+  }
+
   return (
     <>
       {error && (
@@ -610,7 +717,22 @@ function RawFilesView(): JSX.Element {
         </div>
       )}
       <section className="card" aria-label="原始报表">
-        <h3>原始报表</h3>
+        <div className="table-card-header">
+          <h3>原始报表</h3>
+          <button
+            type="button"
+            className="ghost-button"
+            disabled={exporting}
+            onClick={() => void handleExport()}
+          >
+            {exporting ? '导出中…' : '导出 Excel'}
+          </button>
+        </div>
+        {exportNotice && (
+          <div className="export-notice" role="status">
+            {exportNotice}
+          </div>
+        )}
         {files.length === 0 ? (
           <p className="empty-hint">暂无原始报表</p>
         ) : (
@@ -664,6 +786,8 @@ function BatchesView(): JSX.Element {
   const [batches, setBatches] = useState<CollectionBatchSummary[]>([])
   const [selectedBatch, setSelectedBatch] = useState<CollectionBatch | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [exporting, setExporting] = useState<'summary' | 'detail' | null>(null)
+  const [exportNotice, setExportNotice] = useState<string | null>(null)
   const mountedRef = useRef(true)
   const requestSeqRef = useRef(0)
 
@@ -696,6 +820,65 @@ function BatchesView(): JSX.Element {
     }
   }
 
+  const handleExportSummaries = async (): Promise<void> => {
+    setExporting('summary')
+    setError(null)
+    setExportNotice(null)
+    try {
+      const exported = await window.workbench.data.exportTable({
+        fileName: '采集记录.xlsx',
+        sheetName: '采集记录',
+        columns: BATCH_EXPORT_COLUMNS,
+        rows: batches.map((summary) => ({
+          id: summary.id,
+          period: summary.period,
+          startedAt: formatTime(summary.startedAt),
+          finishedAt: summary.finishedAt ? formatTime(summary.finishedAt) : '进行中',
+          total: summary.total,
+          succeeded: summary.succeeded,
+          failed: summary.failed,
+          loginRequired: summary.loginRequired,
+        })),
+      })
+      if (!exported.canceled) {
+        setExportNotice(exportNoticeText(exported.filePath, exported.rowCount))
+      }
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err))
+    } finally {
+      if (mountedRef.current) setExporting(null)
+    }
+  }
+
+  const handleExportRuns = async (): Promise<void> => {
+    if (!selectedBatch) return
+    setExporting('detail')
+    setError(null)
+    setExportNotice(null)
+    try {
+      const exported = await window.workbench.data.exportTable({
+        fileName: `批次明细-${selectedBatch.id}.xlsx`,
+        sheetName: '批次明细',
+        columns: BATCH_RUN_EXPORT_COLUMNS,
+        rows: selectedBatch.runs.map((run) => ({
+          item: run.itemName || run.itemId,
+          account: run.accountName,
+          status: RUN_STATUS_LABELS[run.status],
+          message: run.message,
+          rowCounts: formatRowCounts(run.rowCounts),
+          parseErrors: formatParseErrors(run.parseErrors),
+        })),
+      })
+      if (!exported.canceled) {
+        setExportNotice(exportNoticeText(exported.filePath, exported.rowCount))
+      }
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err))
+    } finally {
+      if (mountedRef.current) setExporting(null)
+    }
+  }
+
   return (
     <>
       {error && (
@@ -703,9 +886,24 @@ function BatchesView(): JSX.Element {
           {error}
         </div>
       )}
+      {exportNotice && (
+        <div className="export-notice" role="status">
+          {exportNotice}
+        </div>
+      )}
 
       <section className="card" aria-label="历史批次">
-        <h3>历史批次</h3>
+        <div className="table-card-header">
+          <h3>历史批次</h3>
+          <button
+            type="button"
+            className="ghost-button"
+            disabled={exporting !== null}
+            onClick={() => void handleExportSummaries()}
+          >
+            {exporting === 'summary' ? '导出中…' : '导出 Excel'}
+          </button>
+        </div>
         {batches.length === 0 ? (
           <p className="empty-hint">暂无历史批次</p>
         ) : (
@@ -749,7 +947,19 @@ function BatchesView(): JSX.Element {
       </section>
 
       <section className="card" aria-label="批次明细">
-        <h3>批次明细</h3>
+        <div className="table-card-header">
+          <h3>批次明细</h3>
+          {selectedBatch && (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={exporting !== null}
+              onClick={() => void handleExportRuns()}
+            >
+              {exporting === 'detail' ? '导出中…' : '导出 Excel'}
+            </button>
+          )}
+        </div>
         {selectedBatch ? (
           <>
             <p className="result-summary">

@@ -482,4 +482,17 @@ CREATE TABLE "手工登记匹配订单" (
 );
 `,
   },
+  {
+    version: 14,
+    sql: `
+DROP TABLE IF EXISTS "手工支付宝匹配订单";
+DROP TABLE IF EXISTS "手工登记匹配订单";
+DROP TABLE IF EXISTS "手工支付宝匹配";
+DROP TABLE IF EXISTS "手工登记匹配";
+DROP TABLE IF EXISTS statistics_exceptions;
+DROP TABLE IF EXISTS statistics_results;
+DROP TABLE IF EXISTS statistics_runs;
+DROP TABLE IF EXISTS stat_bindings;
+`,
+  },
 ]

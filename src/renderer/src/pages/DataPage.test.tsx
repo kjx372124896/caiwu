@@ -132,6 +132,16 @@ function stubWorkbench() {
         updatedAt: '2026-12-19T00:00:00.000Z',
       }),
       removeBillAccountMapping: vi.fn().mockResolvedValue(undefined),
+      exportDataset: vi.fn().mockResolvedValue({
+        canceled: false,
+        filePath: 'C:/exports/聚水潭订单明细.xlsx',
+        rowCount: 1,
+      }),
+      exportTable: vi.fn().mockResolvedValue({
+        canceled: false,
+        filePath: 'C:/exports/table.xlsx',
+        rowCount: 1,
+      }),
     },
     collection: {
       listBatches: vi.fn().mockResolvedValue(BATCH_SUMMARIES),
@@ -916,5 +926,102 @@ describe('DataPage', () => {
         '导入失败：账单账号 20880000000000000001 未配置账号映射，请先点击「账号映射」配置后再导入',
       ),
     ).toBeInTheDocument()
+  })
+
+  it('exports the current dataset with applied filters and visible columns', async () => {
+    const api = stubWorkbench()
+    const user = userEvent.setup()
+    render(<DataPage />)
+    await screen.findByRole('table')
+
+    pickPeriod('账期', '2026-11')
+    await user.click(screen.getByRole('button', { name: '查询' }))
+    await waitFor(() => {
+      expect(api.data.queryDataset).toHaveBeenLastCalledWith(
+        expect.objectContaining({ period: '2026-11' }),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: '列设置 3/3' }))
+    const dialog = screen.getByRole('dialog', { name: '列设置' })
+    await user.click(within(dialog).getByRole('checkbox', { name: '店铺' }))
+    await user.keyboard('{Escape}')
+
+    await user.click(screen.getByRole('button', { name: '导出 Excel' }))
+    await waitFor(() => {
+      expect(api.data.exportDataset).toHaveBeenCalledWith({
+        fileName: '聚水潭订单明细.xlsx',
+        datasetId: 'jst-orders',
+        title: '聚水潭订单明细',
+        period: '2026-11',
+        keyword: undefined,
+        columns: ['内部订单号', '金额'],
+      })
+    })
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      '已导出 1 条到 C:/exports/聚水潭订单明细.xlsx',
+    )
+  })
+
+  it('exports raw files and collection batches to Excel', async () => {
+    const api = stubWorkbench()
+    const user = userEvent.setup()
+    render(<DataPage />)
+    await screen.findByRole('table')
+
+    await user.click(screen.getByRole('button', { name: '原始报表' }))
+    await screen.findByRole('table')
+    await user.click(screen.getByRole('button', { name: '导出 Excel' }))
+    await waitFor(() => {
+      expect(api.data.exportTable).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fileName: '原始报表.xlsx',
+          sheetName: '原始报表',
+          rows: [
+            expect.objectContaining({
+              period: '2026-11',
+              ownerName: '聚水潭一号',
+              fileName: 'a.json',
+              version: '当前',
+              parseStatus: '已解析',
+            }),
+          ],
+        }),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: '采集记录' }))
+    await screen.findByRole('button', { name: 'b1' })
+    await user.click(screen.getByRole('button', { name: '导出 Excel' }))
+    await waitFor(() => {
+      expect(api.data.exportTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          fileName: '采集记录.xlsx',
+          sheetName: '采集记录',
+          rows: [expect.objectContaining({ id: 'b1', period: '2026-11', total: 1 })],
+        }),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: 'b1' }))
+    const detail = screen.getByRole('region', { name: '批次明细' })
+    await within(detail).findByRole('table')
+    await user.click(within(detail).getByRole('button', { name: '导出 Excel' }))
+    await waitFor(() => {
+      expect(api.data.exportTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          fileName: '批次明细-b1.xlsx',
+          sheetName: '批次明细',
+          rows: [
+            expect.objectContaining({
+              item: '聚水潭订单明细',
+              account: '聚水潭一号',
+              status: '成功',
+              rowCounts: 'orders: 12',
+            }),
+          ],
+        }),
+      )
+    })
   })
 })

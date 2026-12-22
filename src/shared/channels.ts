@@ -70,23 +70,8 @@ export const CHANNELS = {
     importManualBill: 'wb:data:importManualBill',
     listBillAccountMappings: 'wb:data:listBillAccountMappings',
     saveBillAccountMapping: 'wb:data:saveBillAccountMapping',
-    removeBillAccountMapping: 'wb:data:removeBillAccountMapping'
-  },
-  statistics: {
-    items: 'wb:statistics:items',
-    bindings: 'wb:statistics:bindings',
-    saveBinding: 'wb:statistics:saveBinding',
-    run: 'wb:statistics:run',
-    latest: 'wb:statistics:latest',
-    procurementReconciliation: 'wb:statistics:procurementReconciliation',
-    alipayReconciliation: 'wb:statistics:alipayReconciliation',
-    jstReconciliation: 'wb:statistics:jstReconciliation',
-    saveAlipayManualMatch: 'wb:statistics:saveAlipayManualMatch',
-    removeAlipayManualMatch: 'wb:statistics:removeAlipayManualMatch',
-    saveRegistrationManualMatch: 'wb:statistics:saveRegistrationManualMatch',
-    removeRegistrationManualMatch: 'wb:statistics:removeRegistrationManualMatch'
-  },
-  exceptions: {
-    setDisposition: 'wb:exceptions:setDisposition'
+    removeBillAccountMapping: 'wb:data:removeBillAccountMapping',
+    exportDataset: 'wb:data:exportDataset',
+    exportTable: 'wb:data:exportTable'
   }
 } as const satisfies ChannelTree

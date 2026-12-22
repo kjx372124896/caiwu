@@ -3,15 +3,13 @@ import { APP_INFO } from '../../core/info'
 import AccountsPage from './pages/AccountsPage'
 import CollectionPage from './pages/CollectionPage'
 import DataPage from './pages/DataPage'
-import StatisticsPage from './pages/StatisticsPage'
 
-type NavKey = 'accounts' | 'collection' | 'data' | 'statistics'
+type NavKey = 'accounts' | 'collection' | 'data'
 
 const NAV_ITEMS: ReadonlyArray<{ key: NavKey; label: string }> = [
   { key: 'accounts', label: '账号管理' },
   { key: 'collection', label: '采集管理' },
   { key: 'data', label: '数据管理' },
-  { key: 'statistics', label: '财务统计' },
 ]
 
 export function App(): JSX.Element {
@@ -59,7 +57,6 @@ export function App(): JSX.Element {
         {active === 'accounts' && <AccountsPage />}
         {active === 'collection' && <CollectionPage />}
         {active === 'data' && <DataPage />}
-        {active === 'statistics' && <StatisticsPage />}
       </main>
     </div>
   )

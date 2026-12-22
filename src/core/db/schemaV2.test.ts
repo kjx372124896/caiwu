@@ -7,10 +7,10 @@ describe('migration v2', () => {
     const db = openDatabase(':memory:')
     migrate(db)
     const names = (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((r) => r.name)
-    for (const t of ['account_categories','category_fields','category_relations','accounts','account_field_values','account_links','collection_bindings','collection_batches','collection_runs','jst_orders','jst_refunds','stat_bindings','statistics_runs','statistics_results','statistics_exceptions','raw_files','settings']) {
+    for (const t of ['account_categories','category_fields','category_relations','accounts','account_field_values','account_links','collection_bindings','collection_batches','collection_runs','jst_orders','jst_refunds','raw_files','settings']) {
       expect(names).toContain(t)
     }
-    for (const t of ['stores','alipay_accounts','operators','accounts_1688','procurement_account_stores','reconciliation_runs','reconciliation_results','exceptions']) {
+    for (const t of ['stores','alipay_accounts','operators','accounts_1688','procurement_account_stores','reconciliation_runs','reconciliation_results','exceptions','stat_bindings','statistics_runs','statistics_results','statistics_exceptions']) {
       expect(names).not.toContain(t)
     }
     db.close()

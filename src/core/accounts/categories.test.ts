@@ -109,10 +109,6 @@ describe('built-in categories – purchase alipay cleanup', () => {
       `INSERT INTO collection_bindings (item_id, category_id, account_ids_json, params_json, enabled, updated_at)
        VALUES ('demo', ?, ?, '{}', 1, ?)`,
     ).run(payCat.id, JSON.stringify(['pay-acc', 'other-acc']), T0)
-    h.db.prepare(
-      `INSERT INTO stat_bindings (stat_item_id, store_category_id, enabled, params_json, updated_at)
-       VALUES ('stat', ?, 1, '{}', ?)`,
-    ).run(payCat.id, T0)
 
     seedBuiltInCategories(h.db, { now: () => new Date(T0) })
 
@@ -124,9 +120,6 @@ describe('built-in categories – purchase alipay cleanup', () => {
     expect(row<{ category_id: string | null; account_ids_json: string }>(
       h.db, "SELECT category_id, account_ids_json FROM collection_bindings WHERE item_id = 'demo'",
     )).toEqual({ category_id: null, account_ids_json: JSON.stringify(['other-acc']) })
-    expect(row<{ store_category_id: string | null }>(
-      h.db, "SELECT store_category_id FROM stat_bindings WHERE stat_item_id = 'stat'",
-    )).toEqual({ store_category_id: null })
   })
 })
 
@@ -576,21 +569,15 @@ describe('category service – remove protection', () => {
     expect(h.svc.list().map((c) => c.id)).toEqual([b.id])
   })
 
-  it('refuses to remove a category bound by collection_bindings or stat_bindings', () => {
+  it('refuses to remove a category bound by collection_bindings', () => {
     const h = setup()
     const cat = h.svc.create({ name: '店铺' })
 
     h.db
       .prepare('INSERT INTO collection_bindings (item_id, category_id, updated_at) VALUES (?, ?, ?)')
       .run('jst-orders', cat.id, T0)
-    expect(() => h.svc.remove(cat.id)).toThrow(/仍被采集项或统计项绑定/)
+    expect(() => h.svc.remove(cat.id)).toThrow(/仍被采集项绑定/)
     h.db.prepare('DELETE FROM collection_bindings WHERE item_id = ?').run('jst-orders')
-
-    h.db
-      .prepare('INSERT INTO stat_bindings (stat_item_id, store_category_id, updated_at) VALUES (?, ?, ?)')
-      .run('store-sales-expense', cat.id, T0)
-    expect(() => h.svc.remove(cat.id)).toThrow(/仍被采集项或统计项绑定/)
-    h.db.prepare('DELETE FROM stat_bindings WHERE stat_item_id = ?').run('store-sales-expense')
 
     expect(h.svc.list().map((c) => c.id)).toEqual([cat.id])
     h.svc.remove(cat.id)

@@ -76,29 +76,9 @@ const api: WorkbenchApi = {
     listBillAccountMappings: (datasetId) =>
       invoke(CHANNELS.data.listBillAccountMappings, datasetId),
     saveBillAccountMapping: (input) => invoke(CHANNELS.data.saveBillAccountMapping, input),
-    removeBillAccountMapping: (input) => invoke(CHANNELS.data.removeBillAccountMapping, input)
-  },
-  statistics: {
-    items: () => invoke(CHANNELS.statistics.items),
-    bindings: () => invoke(CHANNELS.statistics.bindings),
-    saveBinding: (itemId, input) => invoke(CHANNELS.statistics.saveBinding, itemId, input),
-    run: (input) => invoke(CHANNELS.statistics.run, input),
-    latest: (itemId, period) => invoke(CHANNELS.statistics.latest, itemId, period),
-    procurementReconciliation: (period) =>
-      invoke(CHANNELS.statistics.procurementReconciliation, period),
-    alipayReconciliation: (period) =>
-      invoke(CHANNELS.statistics.alipayReconciliation, period),
-    jstReconciliation: () => invoke(CHANNELS.statistics.jstReconciliation),
-    saveAlipayManualMatch: (input) => invoke(CHANNELS.statistics.saveAlipayManualMatch, input),
-    removeAlipayManualMatch: (input) =>
-      invoke(CHANNELS.statistics.removeAlipayManualMatch, input),
-    saveRegistrationManualMatch: (input) =>
-      invoke(CHANNELS.statistics.saveRegistrationManualMatch, input),
-    removeRegistrationManualMatch: (input) =>
-      invoke(CHANNELS.statistics.removeRegistrationManualMatch, input)
-  },
-  exceptions: {
-    setDisposition: (id, input) => invoke(CHANNELS.exceptions.setDisposition, id, input)
+    removeBillAccountMapping: (input) => invoke(CHANNELS.data.removeBillAccountMapping, input),
+    exportDataset: (input) => invoke(CHANNELS.data.exportDataset, input),
+    exportTable: (input) => invoke(CHANNELS.data.exportTable, input)
   }
 }
 

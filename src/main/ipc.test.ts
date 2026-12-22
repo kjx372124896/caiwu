@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import ExcelJS from 'exceljs'
 import type { IpcMain } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from '../core/app'
+import { writeCollectionRows } from '../core/data/tables'
 import { openDatabase } from '../core/db/database'
 import { ALIPAY_BILL_HEADERS } from '../core/imports/alipayBill'
 import { CHANNELS } from '../shared/channels'
@@ -69,23 +71,10 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'listBillAccountMappings',
     'saveBillAccountMapping',
     'removeBillAccountMapping',
+    'exportDataset',
+    'exportTable',
   ],
   wpsSpreadsheets: ['list', 'replaceForAccount'],
-  statistics: [
-    'items',
-    'bindings',
-    'saveBinding',
-    'run',
-    'latest',
-    'procurementReconciliation',
-    'alipayReconciliation',
-    'jstReconciliation',
-    'saveAlipayManualMatch',
-    'removeAlipayManualMatch',
-    'saveRegistrationManualMatch',
-    'removeRegistrationManualMatch',
-  ],
-  exceptions: ['setDisposition'],
 }
 
 function leafChannels(): string[] {
@@ -104,7 +93,7 @@ describe('ipc channels', () => {
 
     const channels = leafChannels()
     expect(new Set(channels).size).toBe(channels.length)
-    expect(channels).toHaveLength(58)
+    expect(channels).toHaveLength(47)
 
     const tree = CHANNELS as unknown as Record<string, Record<string, string>>
     for (const [domain, methods] of Object.entries(tree)) {
@@ -127,6 +116,7 @@ describe('registerIpc', () => {
     (root: string, dirName: string, options?: { displayName?: string; startUrl?: string }) => Promise<void>
   >()
   let showItemInFolder: ReturnType<typeof vi.fn<IpcExtras['showItemInFolder']>>
+  let pickSavePath: ReturnType<typeof vi.fn<IpcExtras['pickSavePath']>>
 
   const call = async (channel: string, ...args: unknown[]): Promise<unknown> => {
     const listener = handlers.get(channel)
@@ -182,12 +172,16 @@ describe('registerIpc', () => {
     handlers = new Map()
     openProfile.mockReset().mockResolvedValue(undefined)
     showItemInFolder = vi.fn<IpcExtras['showItemInFolder']>(() => {})
+    pickSavePath = vi.fn<IpcExtras['pickSavePath']>(async () => null)
     const fakeIpc = {
       handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => {
         handlers.set(channel, listener)
       },
     }
-    registerIpc(fakeIpc as unknown as Pick<IpcMain, 'handle'>, app, { showItemInFolder })
+    registerIpc(fakeIpc as unknown as Pick<IpcMain, 'handle'>, app, {
+      showItemInFolder,
+      pickSavePath,
+    })
   })
 
   afterEach(() => {
@@ -274,9 +268,6 @@ describe('registerIpc', () => {
       'store-account-balance',
       'wps-purchase-registration',
     ])
-    expect(((await call(CHANNELS.statistics.items)) as { id: string }[]).map((i) => i.id)).toEqual([
-      'store-sales-expense',
-    ])
     expect(((await call(CHANNELS.data.datasets)) as { id: string }[]).map((d) => d.id)).toEqual([
       'store-alipay-bill',
       'procurement-alipay-bill',
@@ -292,52 +283,6 @@ describe('registerIpc', () => {
     ).rejects.toThrow('请先配置账号分类')
     expect(await call(CHANNELS.collection.listBatches)).toEqual([])
     expect(await call(CHANNELS.data.listRawFiles)).toEqual([])
-    expect(await call(CHANNELS.statistics.latest, 'store-sales-expense', '2026-11')).toBeNull()
-
-    const procurement = (await call(CHANNELS.statistics.procurementReconciliation, '2026-11')) as {
-      period: string
-      warnings: string[]
-      alipayRows: unknown[]
-    }
-    expect(procurement.period).toBe('2026-11')
-    expect(procurement.warnings).toHaveLength(3)
-    expect(procurement.alipayRows).toEqual([])
-    const alipay = (await call(CHANNELS.statistics.alipayReconciliation, '2026-11')) as {
-      period: string
-      store: { tableFound: boolean }
-    }
-    expect(alipay.period).toBe('2026-11')
-    expect(alipay.store.tableFound).toBe(false)
-    const jst = (await call(CHANNELS.statistics.jstReconciliation)) as {
-      source: { tableFound: boolean }
-      rows: unknown[]
-    }
-    expect(jst.source.tableFound).toBe(false)
-    expect(jst.rows).toEqual([])
-    const alipaySave = { period: '2026-11', accountId: 'acc-1', transactionNo: 'f1', orderNos: ['O1'], differenceReason: '运费' }
-    await expect(call(CHANNELS.statistics.saveAlipayManualMatch, alipaySave)).rejects.toThrow(
-      '该支付宝流水当前不可匹配',
-    )
-    const alipayRemove = { period: '2026-11', accountId: 'acc-1', transactionNo: 'f1' }
-    expect(await call(CHANNELS.statistics.removeAlipayManualMatch, alipayRemove)).toMatchObject({
-      period: '2026-11',
-    })
-    const regSave = { period: '2026-11', registrationKey: 'k1', orderNos: ['O1'] }
-    await expect(call(CHANNELS.statistics.saveRegistrationManualMatch, regSave)).rejects.toThrow(
-      '该采购登记行当前不可匹配',
-    )
-    const regRemove = { period: '2026-11', registrationKey: 'k1' }
-    expect(await call(CHANNELS.statistics.removeRegistrationManualMatch, regRemove)).toMatchObject({
-      period: '2026-11',
-    })
-
-    await expect(
-      call(CHANNELS.statistics.saveBinding, 'store-sales-expense', {
-        storeCategoryId: 'missing',
-        enabled: true,
-        params: {},
-      }),
-    ).rejects.toThrow('分类不存在：missing')
   })
 
   it('creates accounts through IPC with a typed category and exposes that category for collection bindings', async () => {
@@ -418,5 +363,77 @@ describe('registerIpc', () => {
     const removeInput = { datasetId: 'store-alipay-bill', accountId: ACCOUNT_ID }
     expect(await call(CHANNELS.data.removeBillAccountMapping, removeInput)).toBeUndefined()
     expect(await call(CHANNELS.data.listBillAccountMappings, 'store-alipay-bill')).toEqual([])
+  })
+
+  it('exports dataset and table rows to xlsx through the save dialog', async () => {
+    seedRawFile('rf-export', 'raw/2026-11/jst-orders/account-acc-1/rf-export.json')
+    withDb((db) => {
+      writeCollectionRows(db, {
+        itemId: 'jst-orders',
+        tableName: '聚水潭订单明细',
+        title: '聚水潭订单明细',
+        rawFileId: 'rf-export',
+        accountId: 'acc-1',
+        period: '2026-11',
+        rows: [
+          { 店铺: '联调店', 内部订单号: 'A1', 金额: '100' },
+          { 店铺: '联调店', 内部订单号: 'A2', 金额: '200' },
+        ],
+        now: NOW,
+      })
+    })
+
+    const datasetPath = join(base, 'orders-export')
+    pickSavePath.mockResolvedValueOnce(datasetPath)
+    const datasetResult = await call(CHANNELS.data.exportDataset, {
+      fileName: '聚水潭订单明细.xlsx',
+      datasetId: 'jst-orders',
+      title: '聚水潭订单明细',
+      period: '2026-11',
+      columns: ['内部订单号', '金额'],
+    })
+    expect(pickSavePath).toHaveBeenLastCalledWith('聚水潭订单明细.xlsx')
+    expect(datasetResult).toEqual({
+      canceled: false,
+      filePath: `${datasetPath}.xlsx`,
+      rowCount: 2,
+    })
+    expect(existsSync(`${datasetPath}.xlsx`)).toBe(true)
+    const datasetBook = new ExcelJS.Workbook()
+    await datasetBook.xlsx.readFile(`${datasetPath}.xlsx`)
+    const datasetSheet = datasetBook.worksheets[0]
+    expect(datasetSheet.name).toBe('聚水潭订单明细')
+    expect(datasetSheet.getRow(1).values).toEqual([undefined, '内部订单号', '金额'])
+    expect(datasetSheet.getRow(2).values).toEqual([undefined, 'A2', '200'])
+    expect(datasetSheet.getRow(3).values).toEqual([undefined, 'A1', '100'])
+
+    pickSavePath.mockResolvedValueOnce(null)
+    expect(
+      await call(CHANNELS.data.exportDataset, {
+        fileName: '聚水潭订单明细.xlsx',
+        datasetId: 'jst-orders',
+      }),
+    ).toEqual({ canceled: true })
+
+    const tablePath = join(base, 'raw-files.xlsx')
+    pickSavePath.mockResolvedValueOnce(tablePath)
+    const tableResult = await call(CHANNELS.data.exportTable, {
+      fileName: '原始报表.xlsx',
+      sheetName: '原始报表',
+      columns: [
+        { key: 'name', label: '文件名' },
+        { key: 'count', label: '行数' },
+      ],
+      rows: [{ name: 'rf-export.json', count: 12 }],
+    })
+    expect(tableResult).toEqual({ canceled: false, filePath: tablePath, rowCount: 1 })
+    const tableBook = new ExcelJS.Workbook()
+    await tableBook.xlsx.readFile(tablePath)
+    expect(tableBook.worksheets[0].name).toBe('原始报表')
+    expect(tableBook.worksheets[0].getRow(2).values).toEqual([undefined, 'rf-export.json', 12])
+
+    await expect(
+      call(CHANNELS.data.exportTable, { fileName: 'bad.xlsx', sheetName: 'x' }),
+    ).rejects.toThrow('无效的导出参数')
   })
 })
