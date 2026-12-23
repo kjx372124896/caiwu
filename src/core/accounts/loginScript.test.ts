@@ -1,0 +1,513 @@
+import { describe, expect, it } from 'vitest'
+import { parseResultMarker } from '../collection/runtime'
+import {
+  LOGIN_MESSAGES,
+  resolveLoginPlatform,
+  type LoginPlatformConfig,
+  type LoginScriptData,
+} from './loginFlow'
+import {
+  DEFAULT_LOGIN_TIMING,
+  buildLoginScript,
+  type LoginScriptMode,
+  type LoginTiming,
+} from './loginScript'
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+  ...args: string[]
+) => (...values: unknown[]) => Promise<void>
+
+type StepArg = Record<string, unknown>
+type StepHandler = (arg: StepArg) => unknown | Promise<unknown>
+
+function sequence<T>(values: T[]): StepHandler {
+  let index = 0
+  return () => {
+    const value = values[Math.min(index, values.length - 1)]
+    index += 1
+    return value
+  }
+}
+
+function makeFakePage(
+  handlers: Record<string, StepHandler>,
+  overrides: { goto?: (url: string) => Promise<void> } = {},
+) {
+  const calls = {
+    visited: [] as string[],
+    gotoOptions: [] as unknown[],
+    cdp: [] as unknown[][],
+    mouseClicks: [] as { x: number; y: number }[],
+    keys: [] as string[],
+    evaluate: [] as { step: string; arg: StepArg }[],
+    fnSources: [] as string[],
+  }
+  const page = {
+    goto: async (url: string, options?: unknown) => {
+      calls.visited.push(url)
+      calls.gotoOptions.push(options)
+      if (overrides.goto) await overrides.goto(url)
+    },
+    url: async () => 'https://gyl.scm121.com/channel/my/exportOrder',
+    title: async () => '订单导出',
+    evaluate: async (fn: unknown, arg: StepArg) => {
+      const step = String(arg.step)
+      calls.evaluate.push({ step, arg })
+      calls.fnSources.push(typeof fn === 'function' ? fn.toString() : String(fn))
+      const handler = handlers[step]
+      if (!handler) throw new Error('unexpected step: ' + step)
+      return handler(arg)
+    },
+    cdp: async (...args: unknown[]) => {
+      calls.cdp.push(args)
+    },
+    mouse: {
+      click: async (x: number, y: number) => {
+        calls.mouseClicks.push({ x, y })
+      },
+    },
+    keyboard: {
+      press: async (key: string) => {
+        calls.keys.push(key)
+      },
+    },
+  }
+  return { page, calls }
+}
+
+function fakeTask(page: unknown) {
+  const calls = {
+    created: [] as { name: string; opts: unknown }[],
+    finished: [] as unknown[],
+  }
+  const task = {
+    page(label: string) {
+      expect(label).toBe('p1')
+      return page
+    },
+    async finish(opts?: unknown) {
+      calls.finished.push(opts)
+    },
+  }
+  const createTaskSpace = async (name: string, opts: unknown) => {
+    calls.created.push({ name, opts })
+    return task
+  }
+  return { calls, createTaskSpace }
+}
+
+async function executeScript(
+  script: string,
+  createTaskSpace: (name: string, opts: unknown) => unknown,
+) {
+  const lines: string[] = []
+  const fn = new AsyncFunction('createTaskSpace', 'console', 'importModule', script)
+  await fn(
+    createTaskSpace,
+    { log: (line: string) => lines.push(line) },
+    (name: string) => import(name),
+  )
+  return { result: parseResultMarker(lines.join('\n')), lines }
+}
+
+const FAST_TIMING: Partial<LoginTiming> = {
+  navigationTimeoutMs: 50,
+  probeSettleMs: 1,
+  formWaitMs: 20,
+  pollIntervalMs: 1,
+  autofillSettleMs: 1,
+  submitWaitMs: 20,
+  verifySettleMs: 1,
+}
+
+function platformFor(categoryName: string): LoginPlatformConfig {
+  const platform = resolveLoginPlatform({ categoryName, defaultLoginUrl: '' })
+  if (!platform) throw new Error('unexpected missing platform: ' + categoryName)
+  return platform
+}
+
+function build(
+  platform: LoginPlatformConfig,
+  mode: LoginScriptMode = 'check',
+  timing: Partial<LoginTiming> = FAST_TIMING,
+): string {
+  return buildLoginScript({
+    taskSpaceName: 'wb-login-test',
+    profileDirName: 'acct-p1',
+    platform,
+    mode,
+    timing,
+  })
+}
+
+function successHandlers(overrides: Record<string, StepHandler> = {}): Record<string, StepHandler> {
+  return {
+    inspectProbe: sequence([{ loginRequired: true }, { loginRequired: false }]),
+    findLoginControls: () => ({
+      passwordVisible: true,
+      username: { x: 100, y: 200 },
+      password: { x: 100, y: 260 },
+    }),
+    checkFieldsFilled: () => ({ filled: true }),
+    findSubmitButton: () => ({ x: 150, y: 320 }),
+    inspectAfterSubmit: sequence([
+      { loginRequired: true, verificationRequired: false },
+      { loginRequired: false, verificationRequired: false },
+    ]),
+    ...overrides,
+  }
+}
+
+function outcomeOf(result: ReturnType<typeof parseResultMarker>): LoginScriptData | undefined {
+  return result?.data as LoginScriptData | undefined
+}
+
+describe('loginScript configuration', () => {
+  it('merges partial timing with the exact default timing values', () => {
+    expect(DEFAULT_LOGIN_TIMING).toEqual({
+      navigationTimeoutMs: 30000,
+      probeSettleMs: 1500,
+      formWaitMs: 15000,
+      pollIntervalMs: 500,
+      autofillSettleMs: 600,
+      submitWaitMs: 30000,
+      verifySettleMs: 1500,
+    })
+    const script = build(platformFor('聚水潭'), 'check', { formWaitMs: 1234 })
+    expect(script).toContain('"formWaitMs":1234')
+    expect(script).toContain('"navigationTimeoutMs":30000')
+    expect(script).toContain('"submitWaitMs":30000')
+    expect(script).toContain('"mode":"check"')
+    expect(script).toContain('const CFG = ')
+    expect(script).toContain('task.finish({ keep: [] })')
+    expect(script).toContain('__WB_RESULT__')
+    expect(() => new AsyncFunction(script)).not.toThrow()
+  })
+
+  it('embeds the full Alibaba login URL and only reads boolean fill state', () => {
+    const platform = platformFor('阿里巴巴')
+    expect(platform.loginUrl).toContain('%252526defaultTarget')
+    expect(platform.loginUrl).toContain('from=1688web')
+    const script = build(platform, 'check')
+    expect(script).toContain(platform.loginUrl)
+    expect(script).toContain('%252526defaultTarget')
+    expect(script).toContain('from=1688web')
+    expect(script).toContain('createTaskSpace(CFG.taskSpaceName, { profileId: CFG.profileDirName })')
+    // 填充检测只读取 .value 的长度布尔值，不读取/返回字段值
+    expect(script).toContain("String(pw.value || '').length > 0")
+    expect(script).toContain("String(user.value || '').length > 0")
+    expect(script).not.toContain('passwordValue')
+    expect(script).not.toContain('usernameValue')
+    expect(() => new AsyncFunction(script)).not.toThrow()
+  })
+})
+
+describe('loginScript flow', () => {
+  it('returns already_logged_in in check mode without opening the login page', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage({
+      inspectProbe: () => ({ loginRequired: false }),
+    })
+    const { calls: taskCalls, createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(result?.status).toBe('ok')
+    expect(result?.downloads).toEqual([])
+    expect(outcomeOf(result)).toEqual({ outcome: 'already_logged_in', message: '' })
+    expect(calls.visited).toEqual([platform.probeUrl])
+    expect(calls.evaluate.map((c) => c.step)).toEqual(['inspectProbe'])
+    expect(calls.evaluate[0].arg.loginHostPattern).toBe(platform.loginHostPattern)
+    expect(calls.cdp).toEqual([])
+    expect(calls.mouseClicks).toEqual([])
+    expect(calls.keys).toEqual([])
+    expect(taskCalls.created).toEqual([
+      { name: 'wb-login-test', opts: { profileId: 'acct-p1' } },
+    ])
+    expect(taskCalls.finished).toEqual([{ keep: [] }])
+  })
+
+  it('opens the login page, autofills via password manager and verifies login', async () => {
+    const platform = platformFor('聚水潭')
+    const SECRET = 'super-secret-field-value-12345'
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        inspectProbe: sequence([
+          { loginRequired: true, value: SECRET },
+          { loginRequired: false, value: SECRET },
+        ]),
+        findLoginControls: () => ({
+          passwordVisible: true,
+          username: { x: 100, y: 200 },
+          password: { x: 100, y: 260 },
+          value: SECRET,
+        }),
+        checkFieldsFilled: () => ({ filled: true, value: SECRET }),
+        inspectAfterSubmit: sequence([
+          { loginRequired: true, verificationRequired: false, value: SECRET },
+          { loginRequired: false, verificationRequired: false, value: SECRET },
+        ]),
+      }),
+    )
+    const { calls: taskCalls, createTaskSpace } = fakeTask(page)
+
+    const { result, lines } = await executeScript(
+      build(platform, 'check'),
+      createTaskSpace,
+    )
+
+    expect(result?.status).toBe('ok')
+    expect(result?.downloads).toEqual([])
+    expect(outcomeOf(result)).toEqual({ outcome: 'auto_login_success', message: '' })
+    expect(Object.keys(outcomeOf(result) ?? {}).sort()).toEqual(['message', 'outcome'])
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl, platform.probeUrl])
+    expect(calls.gotoOptions[0]).toMatchObject({
+      waitUntil: 'domcontentloaded',
+      timeout: FAST_TIMING.navigationTimeoutMs,
+    })
+    expect(calls.cdp).toEqual([['Page.bringToFront']])
+    expect(calls.mouseClicks).toEqual([
+      { x: 100, y: 200 },
+      { x: 150, y: 320 },
+    ])
+    expect(calls.keys).toEqual([])
+    expect(calls.evaluate.map((c) => c.step)).toEqual([
+      'inspectProbe',
+      'findLoginControls',
+      'checkFieldsFilled',
+      'findSubmitButton',
+      'inspectAfterSubmit',
+      'inspectAfterSubmit',
+      'inspectProbe',
+    ])
+    expect(calls.evaluate[0].arg.loginHostPattern).toBe(platform.loginHostPattern)
+    for (const source of calls.fnSources) {
+      expect(source).toContain('isLoginPageState')
+      expect(source).toContain('isVerificationState')
+      expect(source).not.toMatch(/\bCFG\b/)
+    }
+    for (const line of lines) expect(line).not.toContain(SECRET)
+    expect(taskCalls.created).toEqual([
+      { name: 'wb-login-test', opts: { profileId: 'acct-p1' } },
+    ])
+    expect(taskCalls.finished).toEqual([{ keep: [] }])
+  })
+
+  it('submits with Enter when findSubmitButton returns null', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        findSubmitButton: () => null,
+        inspectAfterSubmit: () => ({ loginRequired: false, verificationRequired: false }),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(result?.status).toBe('ok')
+    expect(outcomeOf(result)?.outcome).toBe('auto_login_success')
+    expect(calls.keys).toEqual(['Enter'])
+    expect(calls.mouseClicks).toEqual([{ x: 100, y: 200 }])
+  })
+
+  it('skips the initial probe in auto-login mode and verifies through probeUrl after success', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        inspectProbe: sequence([{ loginRequired: false }]),
+        inspectAfterSubmit: () => ({ loginRequired: false, verificationRequired: false }),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(
+      build(platform, 'auto-login'),
+      createTaskSpace,
+    )
+
+    expect(result?.status).toBe('ok')
+    expect(outcomeOf(result)).toEqual({ outcome: 'auto_login_success', message: '' })
+    expect(calls.visited).toEqual([platform.loginUrl, platform.probeUrl])
+    const steps = calls.evaluate.map((c) => c.step)
+    expect(steps[0]).toBe('findLoginControls')
+    expect(steps.filter((step) => step === 'inspectProbe')).toEqual(['inspectProbe'])
+  })
+
+  it('reports manual_login_required with noSavedPassword when nothing was autofilled', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage({
+      inspectProbe: sequence([{ loginRequired: true }]),
+      findLoginControls: () => ({
+        passwordVisible: true,
+        username: { x: 10, y: 20 },
+        password: { x: 10, y: 40 },
+      }),
+      checkFieldsFilled: () => ({ filled: false }),
+    })
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(result?.status).toBe('ok')
+    expect(outcomeOf(result)).toEqual({
+      outcome: 'manual_login_required',
+      message: LOGIN_MESSAGES.noSavedPassword,
+    })
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl])
+    expect(calls.mouseClicks).toEqual([
+      { x: 10, y: 20 },
+      { x: 10, y: 40 },
+    ])
+    expect(calls.keys).toEqual(['ArrowDown', 'Enter', 'ArrowDown', 'Enter'])
+    const steps = calls.evaluate.map((c) => c.step)
+    expect(steps.filter((step) => step === 'checkFieldsFilled')).toHaveLength(4)
+    expect(steps).not.toContain('findSubmitButton')
+    expect(steps).not.toContain('inspectAfterSubmit')
+  })
+
+  it('reports verificationRequired immediately after submit and does not re-probe', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        inspectAfterSubmit: () => ({ loginRequired: true, verificationRequired: true }),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(result?.status).toBe('ok')
+    expect(outcomeOf(result)).toEqual({
+      outcome: 'manual_login_required',
+      message: LOGIN_MESSAGES.verificationRequired,
+    })
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl])
+    const steps = calls.evaluate.map((c) => c.step)
+    expect(steps.filter((step) => step === 'inspectProbe')).toHaveLength(1)
+    expect(steps.filter((step) => step === 'inspectAfterSubmit')).toHaveLength(1)
+  })
+
+  it('reports autoLoginFailed when the page stays on the login page until timeout', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        inspectAfterSubmit: () => ({ loginRequired: true, verificationRequired: false }),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(
+      build(platform, 'check', { ...FAST_TIMING, submitWaitMs: 60 }),
+      createTaskSpace,
+    )
+
+    expect(result?.status).toBe('ok')
+    expect(outcomeOf(result)).toEqual({
+      outcome: 'manual_login_required',
+      message: LOGIN_MESSAGES.autoLoginFailed,
+    })
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl])
+    expect(
+      calls.evaluate.filter((c) => c.step === 'inspectAfterSubmit').length,
+    ).toBeGreaterThan(1)
+  })
+
+  it('reports autoLoginNotVerified when the verification probe still requires login', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        inspectProbe: sequence([{ loginRequired: true }, { loginRequired: true }]),
+        inspectAfterSubmit: () => ({ loginRequired: false, verificationRequired: false }),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(result?.status).toBe('ok')
+    expect(outcomeOf(result)).toEqual({
+      outcome: 'manual_login_required',
+      message: LOGIN_MESSAGES.autoLoginNotVerified,
+    })
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl, platform.probeUrl])
+  })
+
+  it('reports formNotFound when no login form appears before formWaitMs', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage({
+      inspectProbe: sequence([{ loginRequired: true }]),
+      findLoginControls: () => ({ passwordVisible: false, switched: false }),
+    })
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(
+      build(platform, 'check', { ...FAST_TIMING, formWaitMs: 60 }),
+      createTaskSpace,
+    )
+
+    expect(result?.status).toBe('ok')
+    expect(outcomeOf(result)).toEqual({
+      outcome: 'manual_login_required',
+      message: LOGIN_MESSAGES.formNotFound,
+    })
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl])
+    expect(calls.cdp).toEqual([['Page.bringToFront']])
+    expect(calls.evaluate.filter((c) => c.step === 'findLoginControls').length).toBeGreaterThan(1)
+    expect(calls.mouseClicks).toEqual([])
+    expect(calls.keys).toEqual([])
+  })
+
+  it('continues after the login page switches from QR tab to password form', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        findLoginControls: sequence([
+          { passwordVisible: false, switched: true },
+          {
+            passwordVisible: true,
+            username: { x: 100, y: 200 },
+            password: { x: 100, y: 260 },
+          },
+        ]),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(result?.status).toBe('ok')
+    expect(outcomeOf(result)?.outcome).toBe('auto_login_success')
+    expect(calls.evaluate.filter((c) => c.step === 'findLoginControls')).toHaveLength(2)
+    expect(calls.mouseClicks).toEqual([
+      { x: 100, y: 200 },
+      { x: 150, y: 320 },
+    ])
+  })
+
+  it('emits failed with the login detection prefix and still finishes the task on errors', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      {},
+      {
+        goto: async () => {
+          throw new Error('nav failed')
+        },
+      },
+    )
+    const { calls: taskCalls, createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(result).toEqual({
+      status: 'failed',
+      message: '登录检测失败：nav failed',
+      downloads: [],
+    })
+    expect(calls.evaluate).toEqual([])
+    expect(taskCalls.created).toEqual([
+      { name: 'wb-login-test', opts: { profileId: 'acct-p1' } },
+    ])
+    expect(taskCalls.finished).toEqual([{ keep: [] }])
+  })
+})
