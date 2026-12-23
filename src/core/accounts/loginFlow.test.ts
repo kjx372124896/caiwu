@@ -59,7 +59,7 @@ describe('resolveLoginPlatform', () => {
       loginUrl: STORE_LOGIN_URL,
       probeUrl: STORE_PROBE_URL,
       loginHostPattern:
-        'login\\.taobao\\.com|login\\.alimama\\.com|passport\\.|member\\/login|\\/login',
+        'login\\.taobao\\.com|loginmyseller\\.taobao\\.com|havanalogin\\.taobao\\.com|login\\.alimama\\.com|passport\\.|member\\/login|\\/login',
     })
     expect(resolveRequired('阿里巴巴', 'https://wrong.example')).toMatchObject({
       loginUrl: BUILTIN_LOGIN_URLS['阿里巴巴'],

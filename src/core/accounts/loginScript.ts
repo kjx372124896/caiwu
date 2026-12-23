@@ -102,6 +102,10 @@ const stepFn = async (arg) => {
       if (!el || typeof el.getBoundingClientRect !== 'function') return false;
       const rect = el.getBoundingClientRect();
       if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+      // 页面会用移到屏幕外的输入框作诱饵（如聚水潭的 -99832px 密码框），必须排除
+      const right = typeof rect.right === 'number' ? rect.right : rect.left + rect.width;
+      const bottom = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height;
+      if (right <= 0 || bottom <= 0) return false;
       const doc = el.ownerDocument || document;
       const win = doc.defaultView || window;
       let style = null;
@@ -162,6 +166,36 @@ const stepFn = async (arg) => {
     }
     return null;
   };
+  const findLoginIframe = () => {
+    // 千牛/1688 等登录页把登录表单放在跨域 iframe 中；跨域 iframe 内的密码工具箱无法自动填充，
+    // 因此返回 iframe 地址，让 Node 侧把它作为顶层页面打开后再识别表单与填充。
+    const pattern = String(arg.loginHostPattern || '');
+    let re = null;
+    try {
+      if (pattern) re = new RegExp(pattern, 'i');
+    } catch (err) {
+      re = null;
+    }
+    let nodes = [];
+    try {
+      nodes = Array.from(document.querySelectorAll('iframe'));
+    } catch (err) {
+      nodes = [];
+    }
+    for (const el of nodes) {
+      if (!visible(el)) continue;
+      let src = '';
+      try {
+        src = String(el.getAttribute('src') || el.src || '').trim();
+      } catch (err) {
+        src = '';
+      }
+      if (!/^https?:\\/\\//i.test(src)) continue;
+      if (re && re.test(src)) return src;
+      if (/login|passport|signin|sign-in|sso/i.test(src)) return src;
+    }
+    return '';
+  };
   const findUsername = (pw) => {
     const selectors = Array.isArray(arg.usernameSelectors) ? arg.usernameSelectors : [];
     for (const sel of selectors) {
@@ -198,18 +232,25 @@ const stepFn = async (arg) => {
 
   if (step === 'inspectProbe') {
     const passwordVisible = !!findVisiblePassword();
-    const loginRequired = isLoginPageState({
-      url: String(location.href || ''),
-      title: String(document.title || ''),
-      passwordVisible: passwordVisible,
-      loginHostPattern: String(arg.loginHostPattern || ''),
-    });
+    const loginIframe = findLoginIframe();
+    const loginRequired =
+      passwordVisible ||
+      !!loginIframe ||
+      isLoginPageState({
+        url: String(location.href || ''),
+        title: String(document.title || ''),
+        passwordVisible: passwordVisible,
+        loginHostPattern: String(arg.loginHostPattern || ''),
+      });
     return { loginRequired: !!loginRequired };
   }
 
   if (step === 'findLoginControls') {
     const pw = findVisiblePassword();
     if (!pw) {
+      // 登录表单在跨域 iframe 中时，先返回 iframe 地址让调用方顶层打开。
+      const iframeUrl = findLoginIframe();
+      if (iframeUrl) return { passwordVisible: false, switched: false, iframeUrl: iframeUrl };
       const labels = ['密码登录', '账号登录', '密码登陆', '账号登陆'];
       let nodes = [];
       try {
@@ -248,10 +289,13 @@ const stepFn = async (arg) => {
       }
       return { passwordVisible: false, switched: false };
     }
-    try {
-      if (typeof pw.scrollIntoView === 'function') pw.scrollIntoView({ block: 'center' });
-    } catch (err) {}
     const user = findUsername(pw);
+    try {
+      const target = user || pw;
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'center', behavior: 'instant' });
+      }
+    } catch (err) {}
     return {
       passwordVisible: true,
       username: user ? centerOf(user) : null,
@@ -266,6 +310,57 @@ const stepFn = async (arg) => {
     const pwFilled = !!(pw && String(pw.value || '').length > 0);
     const userFilled = user ? String(user.value || '').length > 0 : true;
     return { filled: !!(pwFilled && userFilled) };
+  }
+
+  if (step === 'acceptAgreement') {
+    // 登录前勾选“阅读并同意”类复选框（如聚水潭），否则提交后会弹出协议确认框。
+    const pw = findVisiblePassword();
+    const root = (pw && pw.form) || document;
+    let boxes = [];
+    try {
+      boxes = Array.from(root.querySelectorAll('input[type="checkbox"]'));
+    } catch (err) {
+      boxes = [];
+    }
+    const agreementText = /同意|协议|隐私|条款|agree|terms|privacy/i;
+    for (const box of boxes) {
+      if (!box || box.checked || box.disabled) continue;
+      // antd 等组件会把原生 checkbox 设为 opacity:0，用可见的父级样式容器作为点击目标。
+      const target = visible(box)
+        ? box
+        : box.parentElement && visible(box.parentElement)
+          ? box.parentElement
+          : null;
+      if (!target) continue;
+      let text = '';
+      try {
+        text += ' ' + String(box.getAttribute('aria-label') || '');
+        const id = box.getAttribute('id');
+        if (id) {
+          const labels = Array.from(document.querySelectorAll('label')).filter((label) => label.htmlFor === id);
+          for (const label of labels) text += ' ' + textOf(label);
+        }
+        let node = box.parentElement;
+        let depth = 0;
+        while (node && depth < 3 && node !== document.body) {
+          const tag = String(node.tagName || '').toLowerCase();
+          if (tag === 'form') break;
+          let boxCount = 0;
+          try {
+            boxCount = node.querySelectorAll('input[type="checkbox"]').length;
+          } catch (err) {
+            boxCount = 0;
+          }
+          if (boxCount > 1) break;
+          const chunk = textOf(node);
+          if (chunk && chunk.length <= 160) text += ' ' + chunk;
+          node = node.parentElement;
+          depth += 1;
+        }
+      } catch (err) {}
+      if (agreementText.test(text)) return { checkbox: centerOf(target) };
+    }
+    return { checkbox: null };
   }
 
   if (step === 'findSubmitButton') {
@@ -390,6 +485,13 @@ const stepFn = async (arg) => {
     let button = null;
     if (pw && pw.form) button = pickIn(pw.form);
     if (!button) button = pickIn(document);
+    if (button) {
+      try {
+        if (typeof button.scrollIntoView === 'function') {
+          button.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }
+      } catch (err) {}
+    }
     return button ? centerOf(button) : null;
   }
 
@@ -427,7 +529,48 @@ const stepFn = async (arg) => {
       text: text,
       hasCaptchaElement: hasCaptchaElement,
     });
-    return { loginRequired: !!loginRequired, verificationRequired: !!verificationRequired };
+    let agreePoint = null;
+    try {
+      const dialogs = Array.from(
+        document.querySelectorAll(
+          '[role="dialog"], [aria-modal="true"], [class*="modal" i], [class*="dialog" i]',
+        ),
+      );
+      for (const dialog of dialogs) {
+        if (!visible(dialog)) continue;
+        const dialogText = textOf(dialog);
+        if (!/(协议|隐私|条款|terms|privacy|agreement)/i.test(dialogText)) continue;
+        if (!/(同意|agree|允许|allow)/i.test(dialogText)) continue;
+        const buttons = Array.from(dialog.querySelectorAll('button, a, [role="button"], span, div'));
+        let best = null;
+        let bestLen = Infinity;
+        for (const candidate of buttons) {
+          if (!visible(candidate) || candidate.disabled) continue;
+          const label = textOf(candidate).replace(/\\s+/g, '');
+          if (!/^(同意|同意并登录|同意并继续|同意并授权|我同意|同意并进入|确定|允许)$/.test(label)) continue;
+          if (label.length < bestLen) {
+            best = candidate;
+            bestLen = label.length;
+          }
+        }
+        if (best) {
+          try {
+            if (typeof best.scrollIntoView === 'function') {
+              best.scrollIntoView({ block: 'center', behavior: 'instant' });
+            }
+          } catch (err) {}
+          agreePoint = centerOf(best);
+          break;
+        }
+      }
+    } catch (err) {
+      agreePoint = null;
+    }
+    return {
+      loginRequired: !!loginRequired,
+      verificationRequired: !!verificationRequired,
+      agreePoint: agreePoint,
+    };
   }
 
   return { error: '未知步骤：' + String(step) };
@@ -456,11 +599,33 @@ const runFlow = async (page) => {
   };
   const findForm = async () => {
     const deadline = Date.now() + T.formWaitMs;
+    let navigatedIframeUrl = '';
     for (;;) {
       const res = await runStep('findLoginControls');
       if (res && res.passwordVisible) return res;
+      if (
+        res &&
+        typeof res.iframeUrl === 'string' &&
+        /^https?:\\/\\//i.test(res.iframeUrl) &&
+        res.iframeUrl !== navigatedIframeUrl
+      ) {
+        // 跨域 iframe 内的表单无法用密码工具箱填充：把登录 iframe 作为顶层页面打开。
+        navigatedIframeUrl = res.iframeUrl;
+        try {
+          await openPage(res.iframeUrl);
+          await sleep(T.pollIntervalMs);
+          continue;
+        } catch (err) {}
+      }
       if (Date.now() >= deadline) return null;
       await sleep(T.pollIntervalMs);
+    }
+  };
+  const acceptAgreement = async () => {
+    const res = await runStep('acceptAgreement');
+    if (res && res.checkbox && typeof res.checkbox.x === 'number' && typeof res.checkbox.y === 'number') {
+      await clickPoint(res.checkbox);
+      await sleep(T.autofillSettleMs);
     }
   };
   const fieldsFilled = async () => {
@@ -514,8 +679,22 @@ const runFlow = async (page) => {
   };
   const waitAfterSubmit = async () => {
     const deadline = Date.now() + T.submitWaitMs;
+    let agreed = false;
     for (;;) {
       const res = await runStep('inspectAfterSubmit');
+      if (
+        res &&
+        !agreed &&
+        res.agreePoint &&
+        typeof res.agreePoint.x === 'number' &&
+        typeof res.agreePoint.y === 'number'
+      ) {
+        // 提交后弹出用户协议/隐私政策确认框时点击“同意”继续登录。
+        agreed = true;
+        await clickPoint(res.agreePoint);
+        await sleep(T.autofillSettleMs);
+        continue;
+      }
       if (res && res.verificationRequired) return 'verification';
       if (res && !res.loginRequired) return 'done';
       if (Date.now() >= deadline) return 'timeout';
@@ -540,6 +719,7 @@ const runFlow = async (page) => {
   if (!controls) return manual(M.formNotFound);
   const filled = await tryAutofill(controls);
   if (!filled) return manual(M.noSavedPassword);
+  await acceptAgreement();
   await submitForm();
   const after = await waitAfterSubmit();
   if (after === 'verification') return manual(M.verificationRequired);

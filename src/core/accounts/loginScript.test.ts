@@ -150,6 +150,7 @@ function successHandlers(overrides: Record<string, StepHandler> = {}): Record<st
       password: { x: 100, y: 260 },
     }),
     checkFieldsFilled: () => ({ filled: true }),
+    acceptAgreement: () => ({ checkbox: null }),
     findSubmitButton: () => ({ x: 150, y: 320 }),
     inspectAfterSubmit: sequence([
       { loginRequired: true, verificationRequired: false },
@@ -300,6 +301,7 @@ describe('loginScript flow', () => {
       'inspectProbe',
       'findLoginControls',
       'checkFieldsFilled',
+      'acceptAgreement',
       'findSubmitButton',
       'inspectAfterSubmit',
       'inspectAfterSubmit',
@@ -670,5 +672,188 @@ describe('generated stepFn submit button lookup in DOM', () => {
     mockRect(password, 10, 100, 200, 30)
 
     expect(await findSubmit()).toEqual({ x: 90, y: 68 })
+  })
+})
+
+describe('generated stepFn form recognition and consent handling', () => {
+  const platform = platformFor('聚水潭')
+  const stepFn = extractStepFn(build(platform, 'check'))
+  const base = {
+    usernameSelectors: platform.usernameSelectors,
+    passwordSelectors: platform.passwordSelectors,
+    submitSelectors: platform.submitSelectors,
+    loginHostPattern: platform.loginHostPattern,
+  }
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('ignores off-screen decoy password inputs when probing and finding controls', async () => {
+    document.body.innerHTML = `<input id="decoy" type="password" />`
+    mockRect(document.getElementById('decoy')!, -99832, 0, 167, 28)
+    expect(await stepFn({ step: 'inspectProbe', ...base })).toEqual({ loginRequired: false })
+
+    document.body.innerHTML = `
+      <input id="decoy2" type="password" />
+      <input id="account" type="text" />
+      <input id="password" type="password" />
+    `
+    mockRect(document.getElementById('decoy2')!, -99832, 0, 167, 28)
+    mockRect(document.getElementById('account')!, 10, 20, 200, 30)
+    mockRect(document.getElementById('password')!, 10, 60, 200, 30)
+
+    const controls = (await stepFn({ step: 'findLoginControls', ...base })) as Record<string, unknown>
+    expect(controls.passwordVisible).toBe(true)
+    expect(controls.password).toEqual({ x: 110, y: 75 })
+  })
+
+  it('detects a visible login iframe and returns its url for top-level navigation', async () => {
+    document.body.innerHTML = `<iframe id="loginFrame" src="https://havanalogin.taobao.com/mini_login.htm?x=1"></iframe>`
+    mockRect(document.getElementById('loginFrame')!, 100, 100, 400, 500)
+
+    expect(await stepFn({ step: 'inspectProbe', ...base })).toEqual({ loginRequired: true })
+    expect(await stepFn({ step: 'findLoginControls', ...base })).toEqual({
+      passwordVisible: false,
+      switched: false,
+      iframeUrl: 'https://havanalogin.taobao.com/mini_login.htm?x=1',
+    })
+  })
+
+  it('ignores an off-screen login iframe', async () => {
+    document.body.innerHTML = `<iframe id="loginFrame" src="https://havanalogin.taobao.com/mini_login.htm"></iframe>`
+    mockRect(document.getElementById('loginFrame')!, -5000, 0, 400, 500)
+    expect(await stepFn({ step: 'inspectProbe', ...base })).toEqual({ loginRequired: false })
+  })
+
+  it('finds only unchecked agreement checkboxes before submit', async () => {
+    document.body.innerHTML = `
+      <form>
+        <input id="account" type="text" />
+        <input id="password" type="password" />
+        <label><input id="remember" type="checkbox" />记住我</label>
+        <label><input id="agree" type="checkbox" />阅读并同意《用户协议》、《隐私政策》</label>
+        <button id="submit" type="submit">立即登录</button>
+      </form>
+    `
+    mockRect(document.getElementById('account')!, 10, 20, 200, 30)
+    mockRect(document.getElementById('password')!, 10, 60, 200, 30)
+    mockRect(document.getElementById('remember')!, 10, 100, 16, 16)
+    mockRect(document.getElementById('agree')!, 10, 130, 16, 16)
+    mockRect(document.getElementById('submit')!, 10, 170, 120, 36)
+
+    expect(await stepFn({ step: 'acceptAgreement', ...base })).toEqual({
+      checkbox: { x: 18, y: 138 },
+    })
+
+    ;(document.getElementById('agree') as HTMLInputElement).checked = true
+    expect(await stepFn({ step: 'acceptAgreement', ...base })).toEqual({ checkbox: null })
+  })
+
+  it('clicks the visible wrapper when the native agreement checkbox is transparent', async () => {
+    document.body.innerHTML = `
+      <form>
+        <input id="password" type="password" />
+        <label class="ant-checkbox-wrapper">
+          <span id="boxWrap" class="ant-checkbox"><input id="agree" type="checkbox" style="opacity:0" /></span>
+          <span>阅读并同意《用户协议》</span>
+        </label>
+      </form>
+    `
+    mockRect(document.getElementById('password')!, 10, 60, 200, 30)
+    mockRect(document.getElementById('agree')!, 10, 100, 16, 16)
+    mockRect(document.getElementById('boxWrap')!, 10, 100, 16, 16)
+
+    expect(await stepFn({ step: 'acceptAgreement', ...base })).toEqual({
+      checkbox: { x: 18, y: 108 },
+    })
+  })
+
+  it('finds the agree button inside an agreement dialog after submit', async () => {
+    document.body.innerHTML = `
+      <div role="dialog" class="ant-modal">
+        <div>用户协议及隐私政策</div>
+        <div>为了更好的保障您的合法权益，请您阅读并同意以下协议</div>
+        <button id="disagree">不同意</button>
+        <button id="agree">同 意</button>
+      </div>
+    `
+    mockRect(document.querySelector('[role="dialog"]')!, 0, 0, 400, 300)
+    mockRect(document.getElementById('disagree')!, 50, 200, 80, 30)
+    mockRect(document.getElementById('agree')!, 150, 200, 80, 30)
+
+    const res = (await stepFn({ step: 'inspectAfterSubmit', ...base })) as Record<string, unknown>
+    expect(res.agreePoint).toEqual({ x: 190, y: 215 })
+  })
+})
+
+describe('loginScript flow with iframe and consent handling', () => {
+  it('opens the login iframe as a top-level page and completes auto-login', async () => {
+    const platform = platformFor('店铺账号')
+    const iframeUrl = 'https://havanalogin.taobao.com/mini_login.htm?x=1'
+    const { page, calls } = makeFakePage({
+      inspectProbe: sequence([{ loginRequired: true }, { loginRequired: false }]),
+      findLoginControls: sequence([
+        { passwordVisible: false, switched: false, iframeUrl },
+        { passwordVisible: true, username: { x: 1, y: 2 }, password: { x: 1, y: 3 } },
+      ]),
+      checkFieldsFilled: () => ({ filled: true }),
+      acceptAgreement: () => ({ checkbox: null }),
+      findSubmitButton: () => ({ x: 5, y: 6 }),
+      inspectAfterSubmit: () => ({ loginRequired: false, verificationRequired: false }),
+    })
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(outcomeOf(result)).toEqual({ outcome: 'auto_login_success', message: '' })
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl, iframeUrl, platform.probeUrl])
+    expect(calls.mouseClicks).toEqual([
+      { x: 1, y: 2 },
+      { x: 5, y: 6 },
+    ])
+  })
+
+  it('clicks the agreement checkbox before submitting', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        acceptAgreement: () => ({ checkbox: { x: 30, y: 40 } }),
+        findSubmitButton: () => ({ x: 150, y: 320 }),
+        inspectAfterSubmit: () => ({ loginRequired: false, verificationRequired: false }),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(outcomeOf(result)?.outcome).toBe('auto_login_success')
+    expect(calls.mouseClicks).toEqual([
+      { x: 100, y: 200 },
+      { x: 30, y: 40 },
+      { x: 150, y: 320 },
+    ])
+  })
+
+  it('clicks the agree button in a post-submit consent dialog and keeps waiting', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        inspectAfterSubmit: sequence([
+          { loginRequired: true, verificationRequired: false, agreePoint: { x: 190, y: 215 } },
+          { loginRequired: false, verificationRequired: false },
+        ]),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(outcomeOf(result)?.outcome).toBe('auto_login_success')
+    expect(calls.mouseClicks).toEqual([
+      { x: 100, y: 200 },
+      { x: 150, y: 320 },
+      { x: 190, y: 215 },
+    ])
   })
 })

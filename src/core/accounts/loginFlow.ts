@@ -66,7 +66,7 @@ const BUILTIN_PLATFORM_CONFIGS: Readonly<Record<string, LoginPlatformConfig>> = 
     probeUrl:
       'https://myseller.taobao.com/home.htm/whale-accountant/pay/capital/home?active=fund_month',
     loginHostPattern:
-      'login\\.taobao\\.com|login\\.alimama\\.com|passport\\.|member\\/login|\\/login',
+      'login\\.taobao\\.com|loginmyseller\\.taobao\\.com|havanalogin\\.taobao\\.com|login\\.alimama\\.com|passport\\.|member\\/login|\\/login',
     usernameSelectors: [...TAOBAO_USERNAME_SELECTORS, ...COMMON_USERNAME_SELECTORS],
     passwordSelectors: PASSWORD_SELECTORS,
     submitSelectors: SUBMIT_SELECTORS,
