@@ -73,14 +73,13 @@ export function buildLoginScript(input: {
       autoLoginNotVerified: LOGIN_MESSAGES.autoLoginNotVerified,
     },
   }
-  // 纯判定函数定义在脚本顶层供 runFlow 侧可见性，同时也必须嵌入 stepFn 内部：
-  // page.evaluate 会序列化 stepFn 到页面中执行，无法访问 Node 侧外层作用域。
+  // 判定函数需嵌入 stepFn 内部：page.evaluate 会序列化 stepFn 到页面中执行，
+  // 无法访问 Node 侧外层作用域；runFlow 本身不直接调用这些函数。
   const helperSource = [isLoginPageState, isVerificationState]
     .map((fn) => fn.toString())
     .join('\n')
 
-  return `${helperSource}
-
+  return `
 const CFG = ${JSON.stringify(config)};
 
 const emit = (result) => {
@@ -133,7 +132,8 @@ const stepFn = async (arg) => {
       if (!el) return '';
       const tag = String(el.tagName || '').toLowerCase();
       let raw = '';
-      if (tag === 'input') {
+      if (tag === 'input' && (String(el.type || '').toLowerCase() === 'button' || String(el.type || '').toLowerCase() === 'submit')) {
+        // 仅提交/按钮类 input 读取 value 作为文案，避免凭证输入框的 value 被当作标签文本
         raw = String(el.value || '');
       } else {
         raw = el.innerText !== undefined && el.innerText !== null ? el.innerText : el.textContent;
@@ -449,7 +449,10 @@ const runFlow = async (page) => {
   };
   const inspectProbe = async () => {
     const res = await runStep('inspectProbe');
-    return !!(res && res.loginRequired);
+    if (!res || typeof res.loginRequired !== 'boolean') {
+      throw new Error('登录检测探测结果无效');
+    }
+    return res.loginRequired;
   };
   const findForm = async () => {
     const deadline = Date.now() + T.formWaitMs;

@@ -815,6 +815,39 @@ describe('collection runner (local orchestration)', () => {
     expect(setLoginStatus).not.toHaveBeenCalled()
   })
 
+  it('keeps login_required without retrying when auto-login is not_configured with a stale ready status', async () => {
+    const h = createHarness()
+    h.addCategory('cat-1', '聚水潭')
+    h.addAccount('acc-1', 'cat-1', '店A')
+    const ingest = vi.fn()
+    const runScript = vi.fn(async (): Promise<ScriptResult> => ({
+      status: 'login_required',
+      message: '需要登录',
+      downloads: [],
+    }))
+    const autoRelogin = vi.fn(async () =>
+      autoLoginReady({
+        status: 'ready',
+        outcome: 'not_configured',
+        message: '未设置默认登录页，无法检测登录状态',
+      }),
+    )
+    const setLoginStatus = vi.fn()
+    const r = h.runner(runScript, ingest, { autoRelogin, setLoginStatus })
+    bindDemo(h, r)
+
+    const { batchId } = await r.runItem('demo', { period: '2026-11' })
+    await r.whenIdle()
+    const run = r.getBatch(batchId).runs[0]
+    expect(runScript).toHaveBeenCalledTimes(1)
+    expect(autoRelogin).toHaveBeenCalledTimes(1)
+    expect(run.status).toBe('login_required')
+    expect(run.message).toContain('需要登录')
+    expect(run.message).toContain('自动登录未成功：未设置默认登录页，无法检测登录状态')
+    expect(run.message).not.toContain('自动登录后仍未登录')
+    expect(setLoginStatus).not.toHaveBeenCalled()
+  })
+
   it('keeps login_required without retrying when auto-login throws an infrastructure error', async () => {
     const h = createHarness()
     h.addCategory('cat-1', '聚水潭')

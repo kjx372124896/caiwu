@@ -473,6 +473,35 @@ describe('AccountsPage', () => {
     expect(screen.queryByText('登录失效')).not.toBeInTheDocument()
   })
 
+  it('ignores progress events while idle or after the batch completes', async () => {
+    const api = stubWorkbench()
+    api.accounts.checkAllLoginStatus.mockResolvedValue({
+      results: [{ accountId: 'acc1', status: 'ready', outcome: 'already_logged_in', message: '' }],
+      errors: [],
+    })
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+    await screen.findByText('聚水潭一号')
+    const listener = api.accounts.onLoginCheckProgress.mock.calls[0][0]
+
+    act(() => {
+      listener({ index: 1, total: 1, accountId: 'acc1', accountName: '聚水潭一号' })
+    })
+    expect(screen.queryByText(/正在检测/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '一键检测状态' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: '一键检测状态' }))
+    await screen.findByRole('status')
+    expect(screen.getByRole('button', { name: '一键检测状态' })).toBeInTheDocument()
+
+    act(() => {
+      listener({ index: 1, total: 2, accountId: 'acc1', accountName: '聚水潭一号' })
+    })
+    expect(screen.queryByText('正在检测 1/2：聚水潭一号')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '检测中…' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '一键检测状态' })).toBeEnabled()
+  })
+
   it('summarizes manual login outcomes and batch errors with account issue lines', async () => {
     const api = stubWorkbench()
     api.accounts.list

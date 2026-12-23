@@ -619,7 +619,7 @@ export function createCollectionRunner(
         logLines.push('检测到登录失效，正在尝试使用密码工具箱自动登录')
         try {
           const login = await autoRelogin(executorId)
-          if (login.status === 'ready') {
+          if (login.outcome === 'auto_login_success') {
             logLines.push('自动登录成功，重新执行采集')
             rmSync(runDir, { recursive: true, force: true })
             mkdirSync(runDir, { recursive: true })

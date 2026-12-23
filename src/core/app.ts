@@ -385,12 +385,16 @@ export function createWorkbenchApp(options: {
           const results: LoginCheckResult[] = []
           const errors: LoginBatchError[] = []
           for (const [i, account] of list.entries()) {
-            onProgress?.({
-              accountId: account.id,
-              accountName: account.name,
-              index: i + 1,
-              total,
-            })
+            try {
+              onProgress?.({
+                accountId: account.id,
+                accountName: account.name,
+                index: i + 1,
+                total,
+              })
+            } catch {
+              // 进度回调异常不应中断整批检测
+            }
             try {
               results.push(await loginService.checkLoginStatus(account.id))
             } catch (err) {

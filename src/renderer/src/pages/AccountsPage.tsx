@@ -93,6 +93,7 @@ export default function AccountsPage(): JSX.Element {
   const [noticeLines, setNoticeLines] = useState<string[]>([])
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
+  const batchRunningRef = useRef(false)
 
   const reload = async (preferredCategoryId?: string): Promise<void> => {
     const [cats, accts] = await Promise.all([
@@ -135,7 +136,7 @@ export default function AccountsPage(): JSX.Element {
 
   useEffect(() => {
     const unsubscribe = window.workbench.accounts.onLoginCheckProgress((progress) => {
-      if (mountedRef.current) setCheckProgress(progress)
+      if (mountedRef.current && batchRunningRef.current) setCheckProgress(progress)
     })
     return () => { unsubscribe?.() }
   }, [])
@@ -222,6 +223,7 @@ export default function AccountsPage(): JSX.Element {
 
   const handleCheckAll = async (): Promise<void> => {
     setNoticeLines([])
+    batchRunningRef.current = true
     setCheckProgress({ index: 0, total: accounts.length, accountId: '', accountName: '' })
     try {
       const batch = await window.workbench.accounts.checkAllLoginStatus()
@@ -237,6 +239,7 @@ export default function AccountsPage(): JSX.Element {
       if (!mountedRef.current) return
       setNoticeLines(formatBatchNotice(batch, accounts))
     } finally {
+      batchRunningRef.current = false
       if (mountedRef.current) setCheckProgress(null)
     }
   }

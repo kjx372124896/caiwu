@@ -889,6 +889,44 @@ describe('workbench app', () => {
     ])
   })
 
+  it('continues checking all accounts when the progress callback throws', async () => {
+    let profiles: EgoProfile[] = []
+    const scripts: string[] = []
+    const app = openApp({
+      ego: { listProfiles: async () => profiles },
+      runLoginScript: async (script) => {
+        scripts.push(script)
+        return { status: 'ok', downloads: [], data: { outcome: 'already_logged_in', message: '' } }
+      },
+    })
+    const jstCategory = app.categories.list().find((c) => c.name === '聚水潭')!
+    const first = await app.accounts.create({ categoryId: jstCategory.id, name: '账号一' })
+    const second = await app.accounts.create({ categoryId: jstCategory.id, name: '账号二' })
+    profiles = [first, second].map((a) => ({
+      id: a.profileDirName,
+      name: a.name,
+      isDefault: false,
+    }))
+    profiles.push({ id: WPS_PROFILE_DIR_NAME, name: WPS_ACCOUNT_NAME, isDefault: false })
+    const seen: number[] = []
+
+    const batch = await app.accounts.checkAllLoginStatus((p) => {
+      seen.push(p.index)
+      if (p.index === 1) throw new Error('progress callback failed')
+    })
+
+    expect(seen).toEqual([1, 2, 3])
+    expect(scripts).toHaveLength(3)
+    expect(batch).toEqual({
+      results: [
+        { accountId: first.id, status: 'ready', outcome: 'already_logged_in', message: '' },
+        { accountId: second.id, status: 'ready', outcome: 'already_logged_in', message: '' },
+        { accountId: WPS_ACCOUNT_ID, status: 'ready', outcome: 'already_logged_in', message: '' },
+      ],
+      errors: [],
+    })
+  })
+
   it('includes the built-in WPS account in accounts.list() order and skips its script when the profile is missing', async () => {
     let profiles: EgoProfile[] = []
     const scripts: string[] = []

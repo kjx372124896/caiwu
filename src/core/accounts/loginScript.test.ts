@@ -510,6 +510,43 @@ describe('loginScript flow', () => {
     ])
   })
 
+  it('fails when the initial check probe returns no boolean loginRequired', async () => {
+    const platform = platformFor('聚水潭')
+    for (const bad of [undefined, {}, { loginRequired: 'yes' }]) {
+      const { page, calls } = makeFakePage({ inspectProbe: () => bad })
+      const { calls: taskCalls, createTaskSpace } = fakeTask(page)
+
+      const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+      expect(result?.status).toBe('failed')
+      expect(result?.message).toContain('登录检测探测结果无效')
+      expect(result?.downloads).toEqual([])
+      expect(outcomeOf(result)).toBeUndefined()
+      expect(calls.evaluate.map((c) => c.step)).toEqual(['inspectProbe'])
+      expect(taskCalls.finished).toEqual([{ keep: [] }])
+    }
+  })
+
+  it('fails instead of reporting auto_login_success when the post-login verification probe is invalid', async () => {
+    const platform = platformFor('聚水潭')
+    for (const bad of [undefined, {}]) {
+      const { page, calls } = makeFakePage(
+        successHandlers({
+          inspectProbe: sequence([{ loginRequired: true }, bad]),
+          inspectAfterSubmit: () => ({ loginRequired: false, verificationRequired: false }),
+        }),
+      )
+      const { createTaskSpace } = fakeTask(page)
+
+      const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+      expect(result?.status).toBe('failed')
+      expect(result?.message).toContain('登录检测探测结果无效')
+      expect(outcomeOf(result)).toBeUndefined()
+      expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl, platform.probeUrl])
+    }
+  })
+
   it('emits failed with the login detection prefix and still finishes the task on errors', async () => {
     const platform = platformFor('聚水潭')
     const { page, calls } = makeFakePage(
@@ -597,6 +634,24 @@ describe('generated stepFn submit button lookup in DOM', () => {
     mockRect(fake, 10, 160, 100, 36)
 
     expect(await findSubmit()).toEqual({ x: 60, y: 178 })
+  })
+
+  it('reads value only from submit/button inputs and keeps submit label lookup', async () => {
+    document.body.innerHTML = `
+      <form>
+        <input id="account" type="text" value="登录" />
+        <input id="password" type="password" value="登录" />
+        <input id="submit" type="submit" value="登 录" />
+      </form>
+    `
+    const account = document.getElementById('account')!
+    const password = document.getElementById('password')!
+    const submit = document.getElementById('submit')!
+    mockRect(account, 10, 60, 200, 30)
+    mockRect(password, 10, 100, 200, 30)
+    mockRect(submit, 10, 140, 120, 36)
+
+    expect(await findSubmit()).toEqual({ x: 70, y: 158 })
   })
 
   it('matches compound interactive labels like 登录 / Login ahead of clickable containers', async () => {
