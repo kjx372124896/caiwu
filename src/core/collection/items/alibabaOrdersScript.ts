@@ -94,6 +94,56 @@ async function stepFn(arg: Record<string, any>): Promise<any> {
   function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms))
   }
+  function hostPath(urlText: string): string {
+    try {
+      const u = new URL(String(urlText || ''))
+      return u.hostname + u.pathname
+    } catch (err) {
+      return String(urlText || '')
+    }
+  }
+  function hasVisibleLoginIframe(): boolean {
+    let frames: any[] = []
+    try {
+      frames = Array.from(document.querySelectorAll('iframe'))
+    } catch (err) {
+      return false
+    }
+    for (const frame of frames) {
+      if (!frame || typeof frame.getBoundingClientRect !== 'function') continue
+      const rect = frame.getBoundingClientRect()
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue
+      const right = typeof rect.right === 'number' ? rect.right : rect.left + rect.width
+      const bottom = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height
+      if (right <= 0 || bottom <= 0) continue
+      let style: any = null
+      try {
+        const doc = frame.ownerDocument || document
+        const win = doc.defaultView || window
+        style = win && win.getComputedStyle ? win.getComputedStyle(frame) : null
+      } catch (err) {
+        style = null
+      }
+      if (
+        style &&
+        (style.display === 'none' ||
+          style.visibility === 'hidden' ||
+          style.visibility === 'collapse' ||
+          style.opacity === '0')
+      ) {
+        continue
+      }
+      let src = ''
+      try {
+        src = String(frame.getAttribute('src') || frame.src || '').trim()
+      } catch (err) {
+        src = ''
+      }
+      if (!src || /^(about:|javascript:|data:)/i.test(src)) continue
+      if (/login|passport|sso|signin/i.test(hostPath(src))) return true
+    }
+    return false
+  }
 
   const step = String((arg && arg.step) || '')
 
@@ -102,9 +152,11 @@ async function stepFn(arg: Record<string, any>): Promise<any> {
     const title = String(document.title || '')
     const svc = findService()
     const exportButton = findVisibleButton('导出当前条件')
-    const loginByUrl = /login|passport|sso/i.test(href)
-    const loginByTitle = /登录/.test(title)
-    if (loginByUrl || (!svc && loginByTitle)) {
+    // 登录页可能整体跳转到 login.*，也可能在当前页内嵌跨域登录 iframe（如 1688 探测页）；
+    // 后者顶层 document 查不到密码框，必须检查可见 iframe，否则会被误判为加载超时。
+    const loginByUrl = /login|passport|sso|signin/i.test(hostPath(href))
+    const loginByTitle = /登录|sign\s*in|log\s*in/i.test(title)
+    if (loginByUrl || hasVisibleLoginIframe() || (!svc && loginByTitle)) {
       return { ready: false, loginRequired: true, url: href, title }
     }
     return { ready: !!svc && !!exportButton, loginRequired: false, url: href, title }

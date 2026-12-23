@@ -67,6 +67,56 @@ async function stepFn(arg: Record<string, any>): Promise<any> {
       return false
     }
   }
+  function hostPath(urlText: string): string {
+    try {
+      const u = new URL(String(urlText || ''))
+      return u.hostname + u.pathname
+    } catch (err) {
+      return String(urlText || '')
+    }
+  }
+  function hasVisibleLoginIframe(): boolean {
+    let frames: any[] = []
+    try {
+      frames = Array.from(document.querySelectorAll('iframe'))
+    } catch (err) {
+      return false
+    }
+    for (const frame of frames) {
+      if (!frame || typeof frame.getBoundingClientRect !== 'function') continue
+      const rect = frame.getBoundingClientRect()
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue
+      const right = typeof rect.right === 'number' ? rect.right : rect.left + rect.width
+      const bottom = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height
+      if (right <= 0 || bottom <= 0) continue
+      let style: any = null
+      try {
+        const doc = frame.ownerDocument || document
+        const win = doc.defaultView || window
+        style = win && win.getComputedStyle ? win.getComputedStyle(frame) : null
+      } catch (err) {
+        style = null
+      }
+      if (
+        style &&
+        (style.display === 'none' ||
+          style.visibility === 'hidden' ||
+          style.visibility === 'collapse' ||
+          style.opacity === '0')
+      ) {
+        continue
+      }
+      let src = ''
+      try {
+        src = String(frame.getAttribute('src') || frame.src || '').trim()
+      } catch (err) {
+        src = ''
+      }
+      if (!src || /^(about:|javascript:|data:)/i.test(src)) continue
+      if (/login|passport|sso|signin/i.test(hostPath(src))) return true
+    }
+    return false
+  }
   function loginDetected(): boolean {
     let href = ''
     let title = ''
@@ -76,17 +126,22 @@ async function stepFn(arg: Record<string, any>): Promise<any> {
     try {
       title = String(document.title || '')
     } catch (err) {}
-    if (/login\.taobao\.com|login\.alimama\.com|passport\.|member\/login|\/login(?:[?#/]|$)/i.test(href)) {
-      return true
-    }
-    if (/登录/.test(title)) return true
+    // 千牛店铺登录页地址为 loginmyseller.taobao.com，且表单在跨域 iframe 内；
+    // 不能只匹配 login.taobao.com 或顶层密码框。
+    if (/login|passport|sso|signin/i.test(hostPath(href))) return true
+    if (/登录|sign\s*in|log\s*in/i.test(title)) return true
+    if (hasVisibleLoginIframe()) return true
     try {
-      if (
-        document.querySelector(
+      const inputs = Array.from(
+        document.querySelectorAll(
           '#fm-login-id, input[name="fm-login-id"], input[name="loginId"], input[name="login-password"], input[name="fm-login-password"], input[name="loginPassword"]',
-        )
-      ) {
-        return true
+        ),
+      )
+      for (const input of inputs) {
+        const rect = input.getBoundingClientRect()
+        const right = typeof rect.right === 'number' ? rect.right : rect.left + rect.width
+        const bottom = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height
+        if (rect.width > 0 && rect.height > 0 && right > 0 && bottom > 0) return true
       }
     } catch (err) {}
     return false
