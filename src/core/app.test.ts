@@ -580,4 +580,188 @@ describe('workbench app', () => {
     }
   })
 
+  it('blocks other automation while a collection task runs, then unlocks once idle', async () => {
+    let finishCollection!: (result: ScriptResult) => void
+    let started!: () => void
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    const pending = new Promise<ScriptResult>((resolve) => { finishCollection = resolve })
+    const app = openApp({
+      ego: { listProfiles: async () => [] },
+      runScript: async () => { started(); return pending },
+    })
+    const jstCategory = app.categories.list().find((c) => c.name === '聚水潭')!
+    const storeCategory = app.categories.list().find((c) => c.name === '店铺账号')!
+    const account = await app.accounts.create({ categoryId: jstCategory.id, name: '测试账号' })
+    const store = await app.accounts.create({ categoryId: storeCategory.id, name: '店铺一号' })
+    const rows = app.wpsSpreadsheets.replaceForAccount('builtin-wps-account', [
+      { storeAccountId: store.id, url: 'https://www.kdocs.cn/l/abc' },
+    ])
+    app.collection.saveBinding('jst-orders', {
+      categoryId: jstCategory.id, accountIds: [account.id], enabled: true,
+      params: app.collection.bindings().find((b) => b.itemId === 'jst-orders')!.params,
+    })
+    await app.collection.run({ period: '2026-11' })
+    await entered
+    try {
+      await expect(app.accounts.checkLoginStatus(account.id)).rejects.toThrow(
+        '当前有采集任务正在运行，请等待结束后再检测登录状态',
+      )
+      await expect(app.accounts.openEnv(account.id)).rejects.toThrow(
+        '当前有采集任务正在运行，请等待结束后再操作',
+      )
+      await expect(
+        app.collection.inspectWpsSpreadsheet({ spreadsheetId: rows[0].id }),
+      ).rejects.toThrow('当前有采集任务正在运行，请等待结束后再操作')
+    } finally {
+      finishCollection({ status: 'failed', message: 'No download', downloads: [] })
+    }
+    await app.collection.whenIdle()
+    await expect(app.accounts.openEnv(account.id)).resolves.toBeUndefined()
+    await expect(app.accounts.checkLoginStatus(account.id)).resolves.toMatchObject({
+      accountId: account.id,
+      outcome: 'profile_missing',
+    })
+    await expect(
+      app.collection.inspectWpsSpreadsheet({ spreadsheetId: 'missing' }),
+    ).rejects.toThrow('在线表格绑定不存在或已删除，请重新配置')
+  })
+
+  it('blocks collection, WPS inspection and profile opening while a login check runs', async () => {
+    let profiles: EgoProfile[] = []
+    let finishCheck!: (result: ScriptResult) => void
+    let started!: () => void
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    const pending = new Promise<ScriptResult>((resolve) => { finishCheck = resolve })
+    const app = openApp({
+      ego: { listProfiles: async () => profiles },
+      runLoginScript: async () => { started(); return pending },
+    })
+    const account = await app.accounts.create({ categoryName: '聚水潭', name: '联调账号' })
+    profiles = [{ id: account.profileDirName, name: account.name, isDefault: true }]
+    const checking = app.accounts.checkLoginStatus(account.id)
+    await entered
+    try {
+      await expect(app.collection.run({ period: '2026-11' })).rejects.toThrow(
+        '正在检测登录状态，请等待完成后再操作',
+      )
+      await expect(app.collection.runItem('jst-orders', { period: '2026-11' })).rejects.toThrow(
+        '正在检测登录状态，请等待完成后再操作',
+      )
+      await expect(app.collection.retryRun('unused')).rejects.toThrow(
+        '正在检测登录状态，请等待完成后再操作',
+      )
+      await expect(
+        app.collection.inspectWpsSpreadsheet({ spreadsheetId: 'unused' }),
+      ).rejects.toThrow('正在检测登录状态，请等待完成后再操作')
+      await expect(app.accounts.openEnv(account.id)).rejects.toThrow(
+        '正在检测登录状态，请等待完成后再操作',
+      )
+    } finally {
+      finishCheck({
+        status: 'ok',
+        downloads: [],
+        data: { outcome: 'already_logged_in', message: '' },
+      })
+    }
+    await expect(checking).resolves.toMatchObject({ accountId: account.id, status: 'ready' })
+    await expect(app.accounts.openEnv(account.id)).resolves.toBeUndefined()
+    await expect(app.collection.runItem('jst-refunds', { period: '2026-11' })).rejects.toThrow(
+      '未注册的采集项：jst-refunds',
+    )
+    await expect(
+      app.collection.inspectWpsSpreadsheet({ spreadsheetId: 'missing' }),
+    ).rejects.toThrow('在线表格绑定不存在或已删除，请重新配置')
+  })
+
+  it('rejects account removal while a login check runs and allows it afterwards', async () => {
+    let profiles: EgoProfile[] = []
+    let finishCheck!: (result: ScriptResult) => void
+    let started!: () => void
+    let removedProfiles = 0
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    const pending = new Promise<ScriptResult>((resolve) => { finishCheck = resolve })
+    const app = openApp({
+      ego: { listProfiles: async () => profiles },
+      runLoginScript: async () => { started(); return pending },
+      profileBrowser: {
+        openProfile: async () => {},
+        removeProfile: async (root, dir) => {
+          removedProfiles += 1
+          rmSync(join(root, dir), { recursive: true, force: true })
+        },
+      },
+    })
+    const account = await app.accounts.create({ categoryName: '聚水潭', name: '联调账号' })
+    profiles = [{ id: account.profileDirName, name: account.name, isDefault: true }]
+    const checking = app.accounts.checkLoginStatus(account.id)
+    await entered
+    try {
+      await expect(app.accounts.remove(account.id)).rejects.toThrow(
+        '正在检测登录状态，请等待完成后再操作',
+      )
+      expect(app.accounts.get(account.id).id).toBe(account.id)
+      expect(removedProfiles).toBe(0)
+    } finally {
+      finishCheck({
+        status: 'ok',
+        downloads: [],
+        data: { outcome: 'already_logged_in', message: '' },
+      })
+    }
+    await checking
+    await expect(app.accounts.remove(account.id)).resolves.toBeUndefined()
+    expect(app.accounts.list().map((x) => x.id)).not.toContain(account.id)
+    expect(removedProfiles).toBe(1)
+  })
+
+  it('rejects concurrent login status checks', async () => {
+    let profiles: EgoProfile[] = []
+    let finishCheck!: (result: ScriptResult) => void
+    let started!: () => void
+    const entered = new Promise<void>((resolve) => { started = resolve })
+    const pending = new Promise<ScriptResult>((resolve) => { finishCheck = resolve })
+    const app = openApp({
+      ego: { listProfiles: async () => profiles },
+      runLoginScript: async () => { started(); return pending },
+    })
+    const cat = app.categories.list().find((c) => c.name === '聚水潭')!
+    const first = await app.accounts.create({ categoryId: cat.id, name: '账号一' })
+    const second = await app.accounts.create({ categoryId: cat.id, name: '账号二' })
+    profiles = [first, second].map((a) => ({ id: a.profileDirName, name: a.name, isDefault: true }))
+    const checking = app.accounts.checkLoginStatus(first.id)
+    await entered
+    try {
+      await expect(app.accounts.checkLoginStatus(first.id)).rejects.toThrow(
+        '正在检测登录状态，请等待完成后再操作',
+      )
+      await expect(app.accounts.checkLoginStatus(second.id)).rejects.toThrow(
+        '正在检测登录状态，请等待完成后再操作',
+      )
+    } finally {
+      finishCheck({
+        status: 'ok',
+        downloads: [],
+        data: { outcome: 'already_logged_in', message: '' },
+      })
+    }
+    await expect(checking).resolves.toMatchObject({ accountId: first.id, status: 'ready' })
+    await expect(app.accounts.checkLoginStatus(second.id)).resolves.toMatchObject({
+      accountId: second.id,
+      status: 'ready',
+    })
+  })
+
+  it('releases the collection lock when runner startup fails', async () => {
+    const app = openApp({ ego: { listProfiles: async () => [] } })
+    await expect(app.collection.run({ period: 'bad' })).rejects.toThrow('无效的账期')
+    await expect(app.collection.runItem('jst-orders', { period: '2026-11' })).rejects.toThrow(
+      '请先配置账号分类',
+    )
+    await expect(app.collection.retryRun('missing-run')).rejects.toThrow('采集记录不存在')
+    await expect(
+      app.collection.inspectWpsSpreadsheet({ spreadsheetId: 'missing' }),
+    ).rejects.toThrow('在线表格绑定不存在或已删除，请重新配置')
+    await expect(app.accounts.openEnv('builtin-wps-account')).resolves.toBeUndefined()
+  })
+
 })

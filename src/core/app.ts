@@ -7,6 +7,7 @@ import {
   type AccountService,
 } from './accounts/accounts'
 import { createLoginService, type LoginCheckResult } from './accounts/loginService'
+import { createAutomationLock, type AutomationOwner } from './automationLock'
 import {
   createCategoryService,
   seedBuiltInCategories,
@@ -236,7 +237,33 @@ export function createWorkbenchApp(options: {
       (await runEgoScript({ script, timeoutMs: 150000 })).result)
   const loginService = createLoginService(db, { ego, runLoginScript, now, newId })
 
-  const inspectWpsSpreadsheet: WorkbenchApp['collection']['inspectWpsSpreadsheet'] = async (input) => {
+  const automationLock = createAutomationLock()
+  const withAutomationLock = async <T>(
+    owner: AutomationOwner,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    const release = automationLock.acquire(owner)
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+  // Holds the collection lock until the background run queue drains; startup errors release it immediately.
+  const startCollection = async <T>(start: () => Promise<T>): Promise<T> => {
+    const release = automationLock.acquire('collection')
+    let started: T
+    try {
+      started = await start()
+    } catch (err) {
+      release()
+      throw err
+    }
+    void collectionRunner.whenIdle().then(release, release)
+    return started
+  }
+
+  const inspectWpsSpreadsheetUnlocked: WorkbenchApp['collection']['inspectWpsSpreadsheet'] = async (input) => {
     const spreadsheet = wpsSpreadsheets.list().find((row) => row.id === input?.spreadsheetId)
     if (!spreadsheet) throw new Error('在线表格绑定不存在或已删除，请重新配置')
     const wpsAccount = accounts.get(WPS_ACCOUNT_ID)
@@ -293,6 +320,9 @@ export function createWorkbenchApp(options: {
     return { sheets }
   }
 
+  const inspectWpsSpreadsheet: WorkbenchApp['collection']['inspectWpsSpreadsheet'] = (input) =>
+    withAutomationLock('wps-inspect', () => inspectWpsSpreadsheetUnlocked(input))
+
   // Native deletion yields to other IPC calls. Keep collection writes from adding references meanwhile.
   const removingAccounts = new Set<string>()
   const assertNoAccountRemoval = (): void => {
@@ -334,11 +364,11 @@ export function createWorkbenchApp(options: {
         accounts.setLinks(accountId, relationId, toAccountIds),
       checkLoginStatus: async (id) => {
         assertAccountNotRemoving(id)
-        return loginService.checkLoginStatus(id)
+        return withAutomationLock('login-check', () => loginService.checkLoginStatus(id))
       },
       openEnv: async (id) => {
         assertAccountNotRemoving(id)
-        await accounts.openEnv(id)
+        await withAutomationLock('open-env', () => accounts.openEnv(id))
       },
       remove: async (id) => {
         assertAccountNotRemoving(id)
@@ -346,7 +376,7 @@ export function createWorkbenchApp(options: {
         try {
           // Finish existing downloads first so their raw-data protection is checked before deletion.
           await collectionRunner.whenIdle()
-          await accounts.remove(id)
+          await withAutomationLock('account-remove', () => accounts.remove(id))
         } finally {
           removingAccounts.delete(id)
         }
@@ -377,18 +407,18 @@ export function createWorkbenchApp(options: {
       },
       run: async (input) => {
         assertNoAccountRemoval()
-        return collectionRunner.run(input)
+        return startCollection(() => collectionRunner.run(input))
       },
       runItem: async (itemId, input) => {
         assertNoAccountRemoval()
-        return collectionRunner.runItem(itemId, input)
+        return startCollection(() => collectionRunner.runItem(itemId, input))
       },
       latestRuns: () => collectionRunner.latestRuns(),
       getBatch: (batchId) => collectionRunner.getBatch(batchId),
       listBatches: (limit) => collectionRunner.listBatches(limit),
       retryRun: async (runId) => {
         assertNoAccountRemoval()
-        return collectionRunner.retryRun(runId)
+        return startCollection(() => collectionRunner.retryRun(runId))
       },
       cancelBatch: (batchId) => collectionRunner.cancelBatch(batchId),
       inspectWpsSpreadsheet,
