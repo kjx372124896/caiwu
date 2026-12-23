@@ -590,6 +590,17 @@ const runFlow = async (page) => {
   const openPage = async (url) => {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: T.navigationTimeoutMs });
   };
+  const settleCurrentPage = async (extraMs) => {
+    // 等待当前页资源与首屏脚本完成，避免登录跳转后的会话初始化被下一次导航打断。
+    try {
+      if (typeof page.waitForFunction === 'function') {
+        await page.waitForFunction(() => document.readyState === 'complete', undefined, {
+          timeout: Math.min(T.navigationTimeoutMs, 6000),
+        });
+      }
+    } catch (err) {}
+    await sleep(extraMs);
+  };
   const inspectProbe = async () => {
     const res = await runStep('inspectProbe');
     if (!res || typeof res.loginRequired !== 'boolean') {
@@ -696,7 +707,14 @@ const runFlow = async (page) => {
         continue;
       }
       if (res && res.verificationRequired) return 'verification';
-      if (res && !res.loginRequired) return 'done';
+      if (res && !res.loginRequired) {
+        // 登录跳转后页面可能还在初始化登录态或二次校验；等待稳定后再次确认，
+        // 避免中途跳走导致会话未完整建立、紧接着的采集重试又回到登录页。
+        await settleCurrentPage(T.verifySettleMs);
+        const confirm = await runStep('inspectAfterSubmit');
+        if (confirm && confirm.verificationRequired) return 'verification';
+        if (confirm && !confirm.loginRequired) return 'done';
+      }
       if (Date.now() >= deadline) return 'timeout';
       await sleep(T.pollIntervalMs);
     }
@@ -726,7 +744,13 @@ const runFlow = async (page) => {
   if (after === 'timeout') return manual(M.autoLoginFailed);
 
   await openPage(P.probeUrl);
-  await sleep(T.verifySettleMs);
+  await settleCurrentPage(T.verifySettleMs);
+  if (await inspectProbe()) return manual(M.autoLoginNotVerified);
+  // 二次加载探测页确认登录态已经稳定生效，而不是刚登录时的瞬时状态。
+  try {
+    await openPage(P.probeUrl);
+  } catch (err) {}
+  await settleCurrentPage(T.verifySettleMs);
   if (await inspectProbe()) return manual(M.autoLoginNotVerified);
   return okData('auto_login_success', '');
 };

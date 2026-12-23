@@ -286,7 +286,7 @@ describe('loginScript flow', () => {
     expect(result?.downloads).toEqual([])
     expect(outcomeOf(result)).toEqual({ outcome: 'auto_login_success', message: '' })
     expect(Object.keys(outcomeOf(result) ?? {}).sort()).toEqual(['message', 'outcome'])
-    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl, platform.probeUrl])
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl, platform.probeUrl, platform.probeUrl])
     expect(calls.gotoOptions[0]).toMatchObject({
       waitUntil: 'domcontentloaded',
       timeout: FAST_TIMING.navigationTimeoutMs,
@@ -305,6 +305,8 @@ describe('loginScript flow', () => {
       'findSubmitButton',
       'inspectAfterSubmit',
       'inspectAfterSubmit',
+      'inspectAfterSubmit',
+      'inspectProbe',
       'inspectProbe',
     ])
     expect(calls.evaluate[0].arg.loginHostPattern).toBe(platform.loginHostPattern)
@@ -355,10 +357,67 @@ describe('loginScript flow', () => {
 
     expect(result?.status).toBe('ok')
     expect(outcomeOf(result)).toEqual({ outcome: 'auto_login_success', message: '' })
-    expect(calls.visited).toEqual([platform.loginUrl, platform.probeUrl])
+    expect(calls.visited).toEqual([platform.loginUrl, platform.probeUrl, platform.probeUrl])
     const steps = calls.evaluate.map((c) => c.step)
     expect(steps[0]).toBe('findLoginControls')
-    expect(steps.filter((step) => step === 'inspectProbe')).toEqual(['inspectProbe'])
+    expect(steps.filter((step) => step === 'inspectProbe')).toEqual(['inspectProbe', 'inspectProbe'])
+  })
+
+  it('re-confirms after settling and does not trust a transient non-login page', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        inspectProbe: sequence([{ loginRequired: true }]),
+        inspectAfterSubmit: sequence([
+          { loginRequired: false, verificationRequired: false },
+          { loginRequired: true, verificationRequired: false },
+          { loginRequired: true, verificationRequired: false },
+        ]),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(
+      build(platform, 'check', { ...FAST_TIMING, submitWaitMs: 60 }),
+      createTaskSpace,
+    )
+
+    expect(outcomeOf(result)).toEqual({
+      outcome: 'manual_login_required',
+      message: LOGIN_MESSAGES.autoLoginFailed,
+    })
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl])
+    expect(
+      calls.evaluate.filter((c) => c.step === 'inspectAfterSubmit').length,
+    ).toBeGreaterThan(2)
+  })
+
+  it('requires the login session to stay valid across a second probe load', async () => {
+    const platform = platformFor('聚水潭')
+    const { page, calls } = makeFakePage(
+      successHandlers({
+        inspectProbe: sequence([
+          { loginRequired: true },
+          { loginRequired: false },
+          { loginRequired: true },
+        ]),
+      }),
+    )
+    const { createTaskSpace } = fakeTask(page)
+
+    const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
+
+    expect(outcomeOf(result)).toEqual({
+      outcome: 'manual_login_required',
+      message: LOGIN_MESSAGES.autoLoginNotVerified,
+    })
+    expect(calls.visited).toEqual([
+      platform.probeUrl,
+      platform.loginUrl,
+      platform.probeUrl,
+      platform.probeUrl,
+    ])
+    expect(calls.evaluate.filter((c) => c.step === 'inspectProbe')).toHaveLength(3)
   })
 
   it('reports manual_login_required with noSavedPassword when nothing was autofilled', async () => {
@@ -807,7 +866,7 @@ describe('loginScript flow with iframe and consent handling', () => {
     const { result } = await executeScript(build(platform, 'check'), createTaskSpace)
 
     expect(outcomeOf(result)).toEqual({ outcome: 'auto_login_success', message: '' })
-    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl, iframeUrl, platform.probeUrl])
+    expect(calls.visited).toEqual([platform.probeUrl, platform.loginUrl, iframeUrl, platform.probeUrl, platform.probeUrl])
     expect(calls.mouseClicks).toEqual([
       { x: 1, y: 2 },
       { x: 5, y: 6 },
