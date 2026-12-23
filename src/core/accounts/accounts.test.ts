@@ -6,8 +6,10 @@ import { type Db, migrate, openDatabase } from '../db/database'
 import { EgoCliError, type EgoCli, type EgoProfile } from '../profiles/egoCli'
 import { createCategoryService, type CategoryService } from './categories'
 import { type AccountService, createAccountService } from './accounts'
+import { BUILTIN_LOGIN_URLS } from './loginDefaults'
 
 const T0 = '2026-01-01T00:00:00.000Z'
+const JST_LOGIN_URL = BUILTIN_LOGIN_URLS['聚水潭']
 
 const IDS = [
   'a1b2c3d4-0000-4000-8000-000000000001',
@@ -379,7 +381,7 @@ describe('account service – create', () => {
       categoryId: jst.id,
       name: '一号',
       profileDirName: '聚水潭一号',
-      defaultLoginUrl: '',
+      defaultLoginUrl: JST_LOGIN_URL,
       loginStatus: 'ready',
       note: '',
       createdAt: T0,
@@ -556,9 +558,19 @@ describe('account service – create', () => {
 })
 
 describe('account service – default login page', () => {
+  it('writes built-in default login pages when creating accounts in built-in categories', async () => {
+    const h = setup()
+    const jst = await h.svc.create({ categoryName: '聚水潭', name: '一号' })
+    const store = await h.svc.create({ categoryName: '店铺账号', name: '二号' })
+    const custom = await h.svc.create({ categoryName: '测试分类', name: '三号' })
+    expect(jst.defaultLoginUrl).toBe(JST_LOGIN_URL)
+    expect(store.defaultLoginUrl).toBe(BUILTIN_LOGIN_URLS['店铺账号'])
+    expect(custom.defaultLoginUrl).toBe('')
+  })
+
   it('stores a trimmed HTTP(S) default login page and allows clearing it', async () => {
     const h = setup()
-    const account = await h.svc.create({ categoryName: '聚水潭', name: '一号' })
+    const account = await h.svc.create({ categoryName: '测试分类', name: '一号' })
     expect(account.defaultLoginUrl).toBe('')
     h.advance()
     h.svc.setDefaultLoginUrl(account.id, '  https://myseller.taobao.com/home.htm  ')
@@ -574,7 +586,7 @@ describe('account service – default login page', () => {
 
   it('rejects invalid or non-HTTP(S) login pages without changing the stored value', async () => {
     const h = setup()
-    const account = await h.svc.create({ categoryName: '聚水潭', name: '一号' })
+    const account = await h.svc.create({ categoryName: '测试分类', name: '一号' })
     h.svc.setDefaultLoginUrl(account.id, 'http://127.0.0.1:8080/login')
     const before = h.svc.get(account.id)
     for (const bad of ['javascript:alert(1)', 'file:///C:/secret.txt', 'ftp://example.com', 'not a url', 'https://']) {
@@ -582,6 +594,18 @@ describe('account service – default login page', () => {
     }
     expect(h.svc.get(account.id)).toEqual(before)
     expect(() => h.svc.setDefaultLoginUrl('missing', 'https://example.com')).toThrow('账号不存在')
+  })
+
+  it('rejects changing the default login page of a built-in category account', async () => {
+    const h = setup()
+    const account = await h.svc.create({ categoryName: '聚水潭', name: '一号' })
+    expect(() => h.svc.setDefaultLoginUrl(account.id, 'https://example.com')).toThrow(
+      '内置分类账号的默认登录页由系统提供，不能修改',
+    )
+    expect(() => h.svc.setDefaultLoginUrl(account.id, '')).toThrow(
+      '内置分类账号的默认登录页由系统提供，不能修改',
+    )
+    expect(h.svc.get(account.id).defaultLoginUrl).toBe(JST_LOGIN_URL)
   })
 
   it('opens the stored login page when opening the environment, or a blank page when unset', async () => {
@@ -592,7 +616,7 @@ describe('account service – default login page', () => {
       ego: { listProfiles: async () => [] },
       profileBrowser: { openProfile, removeProfile: removeTestProfile },
     })
-    const account = await svc.create({ categoryName: '聚水潭', name: '一号' })
+    const account = await svc.create({ categoryName: '测试分类', name: '一号' })
     openProfile.mockClear()
     await svc.openEnv(account.id)
     expect(openProfile).toHaveBeenLastCalledWith(h.root, account.profileDirName)
@@ -603,6 +627,25 @@ describe('account service – default login page', () => {
     svc.setDefaultLoginUrl(account.id, '')
     await svc.openEnv(account.id)
     expect(openProfile).toHaveBeenLastCalledWith(h.root, account.profileDirName)
+  })
+
+  it('opens built-in category accounts at the built-in login page even when the stored value is empty', async () => {
+    const h = setup()
+    const openProfile = vi.fn().mockResolvedValue(undefined)
+    const svc = createAccountService(h.db, {
+      profileRoot: () => h.root,
+      ego: { listProfiles: async () => [] },
+      profileBrowser: { openProfile, removeProfile: removeTestProfile },
+    })
+    const account = await svc.create({ categoryName: '聚水潭', name: '一号' })
+    openProfile.mockClear()
+    for (const stored of ['', 'https://stale.test/login']) {
+      h.db.prepare('UPDATE accounts SET default_login_url = ? WHERE id = ?').run(stored, account.id)
+      await svc.openEnv(account.id)
+      expect(openProfile).toHaveBeenLastCalledWith(h.root, account.profileDirName, {
+        startUrl: JST_LOGIN_URL,
+      })
+    }
   })
 })
 

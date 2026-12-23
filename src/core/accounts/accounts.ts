@@ -6,6 +6,11 @@ import { type Db, transaction } from '../db/database'
 import { createProfileDir, MAX_PROFILE_DIR_NAME_LENGTH, profileDirName, removeProfileDir } from '../profiles/dirs'
 import { EgoCliError, type EgoCli } from '../profiles/egoCli'
 import {
+  builtinLoginUrlForCategoryName,
+  isBuiltinLoginCategoryName,
+  resolveAccountLoginUrl,
+} from './loginDefaults'
+import {
   WPS_ACCOUNT_ID,
   WPS_CATEGORY_ID,
   WPS_CATEGORY_NAME,
@@ -348,10 +353,11 @@ export function createAccountService(
              SELECT ?, ?, ?, COALESCE(MAX(sort_order), 0) + 1, ?, ? FROM account_categories`,
           ).run(category.id, categoryName!, category.profile_prefix, created, created)
         }
+        const defaultLoginUrl = builtinLoginUrlForCategoryName(category.name) ?? ''
         db.prepare(
-          `INSERT INTO accounts (id, category_id, name, profile_dir_name, login_status, note, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'pending_login', '', ?, ?)`,
-        ).run(id, category.id, name, dir, created, created)
+          `INSERT INTO accounts (id, category_id, name, profile_dir_name, default_login_url, login_status, note, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'pending_login', '', ?, ?)`,
+        ).run(id, category.id, name, dir, defaultLoginUrl, created, created)
         const insertValue = db.prepare(
           'INSERT INTO account_field_values (account_id, field_id, value) VALUES (?, ?, ?)',
         )
@@ -434,8 +440,15 @@ export function createAccountService(
   }
 
   const setDefaultLoginUrl = (id: string, rawUrl: string): void => {
-    const defaultLoginUrl = cleanDefaultLoginUrl(rawUrl)
     assertNotBuiltinWpsAccount(id, '修改默认登录页')
+    const account = requireAccount(id)
+    const category = db
+      .prepare('SELECT name FROM account_categories WHERE id = ?')
+      .get(account.category_id) as { name: string } | undefined
+    if (category && isBuiltinLoginCategoryName(category.name)) {
+      throw new Error('内置分类账号的默认登录页由系统提供，不能修改')
+    }
+    const defaultLoginUrl = cleanDefaultLoginUrl(rawUrl)
     db.prepare('UPDATE accounts SET default_login_url = ?, updated_at = ? WHERE id = ?').run(
       defaultLoginUrl,
       now().toISOString(),
@@ -495,9 +508,13 @@ export function createAccountService(
         createProfileDir(root, account.profile_dir_name)
       }
     }
-    if (account.default_login_url) {
+    const category = db
+      .prepare('SELECT name FROM account_categories WHERE id = ?')
+      .get(account.category_id) as { name: string } | undefined
+    const loginUrl = resolveAccountLoginUrl(category?.name ?? '', account.default_login_url)
+    if (loginUrl) {
       await deps.profileBrowser.openProfile(deps.profileRoot(), account.profile_dir_name, {
-        startUrl: account.default_login_url,
+        startUrl: loginUrl,
       })
       return
     }

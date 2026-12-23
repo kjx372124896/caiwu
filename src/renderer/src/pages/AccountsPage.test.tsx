@@ -7,15 +7,23 @@ import type { WorkbenchApi } from '../../../shared/api'
 import type { Account } from '../../../core/accounts/accounts'
 import AccountsPage from './AccountsPage'
 
+const JST_URL = 'https://account.scm121.com/user/login'
+const STORE_URL = 'https://loginmyseller.taobao.com/'
 const LOGIN_URL = 'https://myseller.taobao.com/home.htm'
 const ACCOUNT: Account = {
   id: 'acc1', categoryId: 'cat-jst', name: '聚水潭一号', profileDirName: 'jst-acct-111111',
-  defaultLoginUrl: '', loginStatus: 'ready', note: '',
+  defaultLoginUrl: JST_URL, loginStatus: 'ready', note: '',
   createdAt: '2026-12-18T00:00:00.000Z', updatedAt: '2026-12-18T00:00:00.000Z',
   fields: { note: '原有字段' }, links: { rel1: ['acc2'] },
 }
 const STORE_ACCOUNT: Account = {
   ...ACCOUNT, id: 'acc2', categoryId: 'cat-store', name: '店铺一号', profileDirName: 'store-acct-222222',
+  defaultLoginUrl: STORE_URL,
+}
+const SELF_CATEGORY = { id: 'cat-custom', name: '自建分类', profilePrefix: 'custom', sortOrder: 5, isBuiltin: false }
+const SELF_ACCOUNT: Account = {
+  ...ACCOUNT, id: 'acc-custom', categoryId: 'cat-custom', name: '自建账号',
+  profileDirName: '自建分类自建账号', defaultLoginUrl: '',
 }
 const CATEGORIES = [
   { id: 'cat-jst', name: '聚水潭', profilePrefix: 'jst', sortOrder: 1, isBuiltin: true },
@@ -246,33 +254,65 @@ describe('AccountsPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
-  it('edits the account name and default login page without changing legacy fields or links', async () => {
+  it('edits only the account name for a built-in category account and shows the read-only built-in login page', async () => {
     const api = stubWorkbench()
     const user = userEvent.setup()
     render(<AccountsPage />)
     await screen.findByText('聚水潭一号')
     expect(screen.getByRole('columnheader', { name: '默认登录页' })).toBeInTheDocument()
+    expect(screen.getByText(JST_URL)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '编辑' }))
+    const dialog = screen.getByRole('dialog', { name: '编辑账号' })
+    const form = within(dialog).getByRole('form', { name: '编辑账号' })
+    expect(within(form).getAllByRole('textbox')).toHaveLength(1)
+    expect(within(form).queryByLabelText('默认登录页')).not.toBeInTheDocument()
+    expect(within(form).getByText(`默认登录页（内置）：${JST_URL}`)).toBeInTheDocument()
+    expect(
+      within(form).getByText('自动登录使用 EGO 内置密码管理工具，请确保每个环境只保存该账号在本站点的密码。'),
+    ).toBeInTheDocument()
+    await user.clear(within(form).getByLabelText('名称'))
+    await user.type(within(form).getByLabelText('名称'), '新名称')
+    api.accounts.list.mockResolvedValue([{ ...ACCOUNT, name: '新名称' }])
+    await user.click(within(form).getByRole('button', { name: '保存' }))
+    expect(await screen.findByText('新名称')).toBeInTheDocument()
+    expect(api.accounts.rename).toHaveBeenCalledWith('acc1', '新名称')
+    expect(api.accounts.setDefaultLoginUrl).not.toHaveBeenCalled()
+    expect(api.accounts.updateFields).not.toHaveBeenCalled()
+    expect(api.accounts.setLinks).not.toHaveBeenCalled()
+  })
+
+  it('edits the account name and default login page for a custom category account without changing legacy fields or links', async () => {
+    const api = stubWorkbench()
+    api.categories.list.mockResolvedValue([SELF_CATEGORY, ...CATEGORIES])
+    api.accounts.list.mockResolvedValue([SELF_ACCOUNT])
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+    await screen.findByText('自建账号')
     expect(screen.getByText('未设置')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '编辑' }))
     const dialog = screen.getByRole('dialog', { name: '编辑账号' })
     const form = within(dialog).getByRole('form', { name: '编辑账号' })
     expect(within(form).getAllByRole('textbox')).toHaveLength(2)
+    expect(
+      within(form).getByText('自动登录使用 EGO 内置密码管理工具，请确保每个环境只保存该账号在本站点的密码。'),
+    ).toBeInTheDocument()
     await user.clear(within(form).getByLabelText('名称'))
     await user.type(within(form).getByLabelText('名称'), '新名称')
     await user.type(within(form).getByLabelText('默认登录页'), LOGIN_URL)
-    api.accounts.list.mockResolvedValue([{ ...ACCOUNT, name: '新名称', defaultLoginUrl: LOGIN_URL }])
+    api.accounts.list.mockResolvedValue([{ ...SELF_ACCOUNT, name: '新名称', defaultLoginUrl: LOGIN_URL }])
     await user.click(within(form).getByRole('button', { name: '保存' }))
     expect(await screen.findByText('新名称')).toBeInTheDocument()
     expect(await screen.findByText(LOGIN_URL)).toBeInTheDocument()
-    expect(api.accounts.rename).toHaveBeenCalledWith('acc1', '新名称')
-    expect(api.accounts.setDefaultLoginUrl).toHaveBeenCalledWith('acc1', LOGIN_URL)
+    expect(api.accounts.rename).toHaveBeenCalledWith('acc-custom', '新名称')
+    expect(api.accounts.setDefaultLoginUrl).toHaveBeenCalledWith('acc-custom', LOGIN_URL)
     expect(api.accounts.updateFields).not.toHaveBeenCalled()
     expect(api.accounts.setLinks).not.toHaveBeenCalled()
   })
 
-  it('clears a saved default login page while leaving the account name unchanged', async () => {
+  it('clears a saved default login page for a custom category account while leaving the account name unchanged', async () => {
     const api = stubWorkbench()
-    const withUrl = { ...ACCOUNT, defaultLoginUrl: LOGIN_URL }
+    const withUrl = { ...SELF_ACCOUNT, defaultLoginUrl: LOGIN_URL }
+    api.categories.list.mockResolvedValue([SELF_CATEGORY, ...CATEGORIES])
     api.accounts.list.mockResolvedValue([withUrl])
     const user = userEvent.setup()
     render(<AccountsPage />)
@@ -285,17 +325,19 @@ describe('AccountsPage', () => {
     await user.clear(urlInput)
     api.accounts.list.mockResolvedValue([{ ...withUrl, defaultLoginUrl: '' }])
     await user.click(within(form).getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(api.accounts.setDefaultLoginUrl).toHaveBeenCalledWith('acc1', ''))
+    await waitFor(() => expect(api.accounts.setDefaultLoginUrl).toHaveBeenCalledWith('acc-custom', ''))
     expect(api.accounts.rename).not.toHaveBeenCalled()
     expect(await screen.findByText('未设置')).toBeInTheDocument()
   })
 
   it('keeps the edit form open with the error when a default login page is rejected', async () => {
     const api = stubWorkbench()
+    api.categories.list.mockResolvedValue([SELF_CATEGORY, ...CATEGORIES])
+    api.accounts.list.mockResolvedValue([SELF_ACCOUNT])
     api.accounts.setDefaultLoginUrl.mockRejectedValue(new Error('默认登录页必须是 http:// 或 https:// 开头的有效网址'))
     const user = userEvent.setup()
     render(<AccountsPage />)
-    await screen.findByText('聚水潭一号')
+    await screen.findByText('自建账号')
     await user.click(screen.getByRole('button', { name: '编辑' }))
     const dialog = screen.getByRole('dialog', { name: '编辑账号' })
     const form = within(dialog).getByRole('form', { name: '编辑账号' })

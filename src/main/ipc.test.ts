@@ -5,6 +5,7 @@ import ExcelJS from 'exceljs'
 import type { IpcMain } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from '../core/app'
+import { BUILTIN_LOGIN_URLS } from '../core/accounts/loginDefaults'
 import { writeCollectionRows } from '../core/data/tables'
 import { openDatabase } from '../core/db/database'
 import { ALIPAY_BILL_HEADERS } from '../core/imports/alipayBill'
@@ -254,23 +255,44 @@ describe('registerIpc', () => {
       toCardinality: 'one',
     })
 
+    const jstLoginUrl = BUILTIN_LOGIN_URLS['聚水潭']
     const account = (await call(CHANNELS.accounts.create, {
       categoryId: category.id,
       name: '联调店',
     })) as { id: string; profileDirName: string }
     expect(account.profileDirName).toBeTruthy()
+    const listedLoginUrl = async (id: string) =>
+      ((await call(CHANNELS.accounts.list)) as { id: string; defaultLoginUrl: string }[]).find(
+        (item) => item.id === id,
+      )?.defaultLoginUrl
+    expect(await listedLoginUrl(account.id)).toBe(jstLoginUrl)
 
     await call(CHANNELS.accounts.openEnv, account.id)
     expect(openProfile).toHaveBeenCalledTimes(2) // Creation initializes the profile; opening uses it again.
-    expect(openProfile).toHaveBeenLastCalledWith(app.settings.getProfileRoot(), account.profileDirName)
+    expect(openProfile).toHaveBeenLastCalledWith(
+      app.settings.getProfileRoot(), account.profileDirName, { startUrl: jstLoginUrl },
+    )
 
     const loginUrl = 'https://myseller.taobao.com/home.htm'
-    await call(CHANNELS.accounts.setDefaultLoginUrl, account.id, loginUrl)
-    expect(((await call(CHANNELS.accounts.list)) as { id: string; defaultLoginUrl: string }[])
-      .find((item) => item.id === account.id)?.defaultLoginUrl).toBe(loginUrl)
-    await call(CHANNELS.accounts.openEnv, account.id)
+    await expect(call(CHANNELS.accounts.setDefaultLoginUrl, account.id, loginUrl)).rejects.toThrow(
+      '由系统提供，不能修改',
+    )
+    expect(await listedLoginUrl(account.id)).toBe(jstLoginUrl)
+
+    const selfCategory = (await call(CHANNELS.categories.create, {
+      name: '联调自建分类',
+      profilePrefix: 'custom',
+    })) as { id: string; name: string; isBuiltin: boolean }
+    const selfAccount = (await call(CHANNELS.accounts.create, {
+      categoryId: selfCategory.id,
+      name: '自建店',
+    })) as { id: string; profileDirName: string }
+    expect(await listedLoginUrl(selfAccount.id)).toBe('')
+    await call(CHANNELS.accounts.setDefaultLoginUrl, selfAccount.id, loginUrl)
+    expect(await listedLoginUrl(selfAccount.id)).toBe(loginUrl)
+    await call(CHANNELS.accounts.openEnv, selfAccount.id)
     expect(openProfile).toHaveBeenLastCalledWith(
-      app.settings.getProfileRoot(), account.profileDirName, { startUrl: loginUrl },
+      app.settings.getProfileRoot(), selfAccount.profileDirName, { startUrl: loginUrl },
     )
 
     expect(((await call(CHANNELS.collection.items)) as { id: string }[]).map((i) => i.id)).toEqual([

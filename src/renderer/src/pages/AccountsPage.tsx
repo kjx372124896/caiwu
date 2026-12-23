@@ -138,9 +138,10 @@ export default function AccountsPage(): JSX.Element {
     const cleanName = editName.trim()
     const cleanUrl = editDefaultLoginUrl.trim()
     if (!cleanName) return
+    const category = categories.find((item) => item.id === account.categoryId)
     await runAction(async () => {
       if (cleanName !== account.name) await window.workbench.accounts.rename(account.id, cleanName)
-      if (cleanUrl !== account.defaultLoginUrl) {
+      if (!category?.isBuiltin && cleanUrl !== account.defaultLoginUrl) {
         await window.workbench.accounts.setDefaultLoginUrl(account.id, cleanUrl)
       }
       if (!mountedRef.current) return
@@ -203,6 +204,11 @@ export default function AccountsPage(): JSX.Element {
   const storeAccounts = storeCategory
     ? accounts.filter((account) => account.categoryId === storeCategory.id)
     : []
+  const editCategory =
+    modal?.kind === 'edit-account'
+      ? categories.find((category) => category.id === modal.account.categoryId)
+      : undefined
+  const editIsBuiltinCategory = editCategory?.isBuiltin === true
 
   return (
     <section className="accounts-page">
@@ -493,19 +499,26 @@ export default function AccountsPage(): JSX.Element {
                 onChange={(e) => setEditName(e.target.value)}
               />
             </div>
-            <div className="form-row login-url-input">
-              <label htmlFor={`edit-account-url-${modal.account.id}`}>默认登录页</label>
-              <input
-                id={`edit-account-url-${modal.account.id}`}
-                type="text"
-                inputMode="url"
-                placeholder="https://…（留空则打开空白页）"
-                disabled={busy}
-                value={editDefaultLoginUrl}
-                onChange={(e) => setEditDefaultLoginUrl(e.target.value)}
-              />
-            </div>
-            <p className="form-hint">点击“打开环境”时优先打开此登录页，仅支持 http:// 或 https:// 地址。</p>
+            {editIsBuiltinCategory ? (
+              <p className="form-hint">默认登录页（内置）：{modal.account.defaultLoginUrl || '未设置'}</p>
+            ) : (
+              <>
+                <div className="form-row login-url-input">
+                  <label htmlFor={`edit-account-url-${modal.account.id}`}>默认登录页</label>
+                  <input
+                    id={`edit-account-url-${modal.account.id}`}
+                    type="text"
+                    inputMode="url"
+                    placeholder="https://…（留空则打开空白页）"
+                    disabled={busy}
+                    value={editDefaultLoginUrl}
+                    onChange={(e) => setEditDefaultLoginUrl(e.target.value)}
+                  />
+                </div>
+                <p className="form-hint">点击“打开环境”时优先打开此登录页，仅支持 http:// 或 https:// 地址。</p>
+              </>
+            )}
+            <p className="form-hint">自动登录使用 EGO 内置密码管理工具，请确保每个环境只保存该账号在本站点的密码。</p>
             <div className="modal-actions">
               <button type="button" disabled={busy} onClick={closeModal}>取消</button>
               <button type="submit" disabled={busy || !editName.trim()}>保存</button>

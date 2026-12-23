@@ -52,6 +52,7 @@ import type { BillAccountMapping } from './imports/accountMappings'
 import { migrate, openDatabase } from './db/database'
 import { readLocalConfig, writeLocalConfig } from './settings/localConfig'
 import { ensureBuiltInWpsAccount } from './accounts/wpsAccount'
+import { syncBuiltinAccountLoginUrls } from './accounts/loginDefaults'
 import { WPS_ACCOUNT_ID } from './accounts/wpsConstants'
 import {
   createWpsSpreadsheetService,
@@ -181,6 +182,7 @@ export function createWorkbenchApp(options: {
   migrate(db)
   seedBuiltInCategories(db, { now })
   ensureBuiltInWpsAccount(db, { now })
+  syncBuiltinAccountLoginUrls(db)
 
   const configPath = join(dataDir, 'config.json')
 

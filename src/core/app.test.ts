@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
+import { BUILTIN_LOGIN_URLS } from './accounts/loginDefaults'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
 import { migrate, openDatabase } from './db/database'
 import type { EgoCli, EgoProfile } from './profiles/egoCli'
@@ -176,6 +177,26 @@ describe('workbench app', () => {
     expect(app.categories.list().map((c) => c.name)).toEqual([
       '聚水潭', '店铺账号', '阿里巴巴', 'WPS',
     ])
+  })
+
+  it('syncs built-in account login pages on startup and keeps custom account login pages', async () => {
+    const jstUrl = BUILTIN_LOGIN_URLS['聚水潭']
+    const app = openApp({ ego: { listProfiles: async () => [] } })
+    const jstCategory = app.categories.list().find((c) => c.name === '聚水潭')!
+    const customCategory = app.categories.create({ name: '自建分类' })
+    const jst = await app.accounts.create({ categoryId: jstCategory.id, name: '聚水潭一号' })
+    const custom = await app.accounts.create({ categoryId: customCategory.id, name: '自建一号' })
+    app.accounts.setDefaultLoginUrl(custom.id, 'https://custom.test/login')
+    expect(jst.defaultLoginUrl).toBe(jstUrl)
+    app.close()
+
+    const db = openDatabase(join(dataDir, 'data.db'))
+    db.prepare('UPDATE accounts SET default_login_url = ? WHERE id = ?').run('', jst.id)
+    db.close()
+
+    const reopened = openApp({ ego: { listProfiles: async () => [] } })
+    expect(reopened.accounts.get(jst.id).defaultLoginUrl).toBe(jstUrl)
+    expect(reopened.accounts.get(custom.id).defaultLoginUrl).toBe('https://custom.test/login')
   })
 
   it('blocks collection changes and reopening during native deletion, then unlocks after failure', async () => {
