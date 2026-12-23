@@ -52,8 +52,9 @@ npm run dev
 | `npm test` | vitest 运行全部单元测试（使用内存/临时 SQLite，无需任何外部服务） |
 | `npm run typecheck` | `tsc --noEmit` 类型检查 |
 | `npm run build` | electron-vite 构建主进程 / 预加载 / 渲染进程到 `out/`（不含安装包打包） |
-| `npm run dist:win` | 构建 Windows x64 NSIS 安装包到 `release/`（`taobao-workbench-Setup-<版本>.exe`、`latest.yml`、`.blockmap`） |
-| `npm run release:win` | 构建并直接通过 `GH_TOKEN` 发布到 GitHub Releases（需先配置 token） |
+| `npm run clean:dev-db` | 清除开发调试产生的本机业务数据库（`%APPDATA%\taobao-workbench` 下的 `data.db*`，含备份副本）；`dist:win` / `release:win` 打包前会自动执行 |
+| `npm run dist:win` | 先清理开发调试数据库，再构建 Windows x64 NSIS 安装包到 `release/`（`taobao-workbench-Setup-<版本>.exe`、`latest.yml`、`.blockmap`） |
+| `npm run release:win` | 先清理开发调试数据库，再构建并直接通过 `GH_TOKEN` 发布到 GitHub Releases（需先配置 token） |
 
 ## 自动更新与发布
 

@@ -9,8 +9,9 @@
   "scripts": {
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
-    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
-    "release:win": "npm run build && electron-builder --win nsis --x64 --publish always",
+    "clean:dev-db": "node scripts/clean-dev-db.mjs",
+    "dist:win": "npm run clean:dev-db && npm run build && electron-builder --win nsis --x64 --publish never",
+    "release:win": "npm run clean:dev-db && npm run build && electron-builder --win nsis --x64 --publish always",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
