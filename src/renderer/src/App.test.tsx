@@ -39,6 +39,8 @@ function stubWorkbench(): WorkbenchApi {
       updateFields: vi.fn(),
       setLinks: vi.fn(),
       checkLoginStatus: vi.fn(),
+      checkAllLoginStatus: vi.fn(),
+      onLoginCheckProgress: vi.fn(() => () => {}),
       remove: vi.fn(),
       openEnv: vi.fn().mockResolvedValue(undefined),
     },

@@ -26,6 +26,24 @@ export interface LoginCheckResult {
   message: string
 }
 
+export interface LoginCheckProgress {
+  accountId: string
+  accountName: string
+  index: number
+  total: number
+}
+
+export interface LoginBatchError {
+  accountId: string
+  accountName: string
+  message: string
+}
+
+export interface LoginBatchResult {
+  results: LoginCheckResult[]
+  errors: LoginBatchError[]
+}
+
 export interface LoginService {
   checkLoginStatus(accountId: string): Promise<LoginCheckResult>
   autoLoginAccount(accountId: string): Promise<LoginCheckResult>

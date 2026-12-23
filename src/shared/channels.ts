@@ -4,9 +4,16 @@ type IpcApi = WorkbenchApi
 
 type ChannelTree = {
   [Domain in keyof IpcApi]: {
-    [Method in keyof IpcApi[Domain]]: `wb:${string}:${string}`
+    [Method in keyof IpcApi[Domain] as IpcApi[Domain][Method] extends (
+      ...args: any[]
+    ) => Promise<unknown>
+      ? Method
+      : never]: `wb:${string}:${string}`
   }
 }
+
+/** Event channel pushed from main to renderer during batch login checks (not an invoke channel). */
+export const ACCOUNTS_LOGIN_PROGRESS_CHANNEL = 'wb:accounts:loginCheckProgress'
 
 // Single source of truth for IPC channel names, shared by main/ipc.ts and preload/index.ts.
 // The mapped type makes the compiler reject any missing/renamed domain or method.
@@ -42,6 +49,7 @@ export const CHANNELS = {
     updateFields: 'wb:accounts:updateFields',
     setLinks: 'wb:accounts:setLinks',
     checkLoginStatus: 'wb:accounts:checkLoginStatus',
+    checkAllLoginStatus: 'wb:accounts:checkAllLoginStatus',
     remove: 'wb:accounts:remove',
     openEnv: 'wb:accounts:openEnv'
   },

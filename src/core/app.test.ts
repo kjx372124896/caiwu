@@ -5,6 +5,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import { BUILTIN_LOGIN_URLS } from './accounts/loginDefaults'
 import { LOGIN_MESSAGES } from './accounts/loginFlow'
+import type { LoginCheckProgress } from './accounts/loginService'
+import {
+  WPS_ACCOUNT_ID,
+  WPS_ACCOUNT_NAME,
+  WPS_PROFILE_DIR_NAME,
+} from './accounts/wpsConstants'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
 import { migrate, openDatabase } from './db/database'
 import type { EgoCli, EgoProfile } from './profiles/egoCli'
@@ -749,6 +755,180 @@ describe('workbench app', () => {
       accountId: second.id,
       status: 'ready',
     })
+  })
+
+  it('checks all accounts sequentially while holding the login-check lock for the whole batch', async () => {
+    let profiles: EgoProfile[] = []
+    const finishers: Array<(result: ScriptResult) => void> = []
+    const startedSignals: Array<() => void> = []
+    const nextStarted = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        startedSignals.push(resolve)
+      })
+    const scripts: string[] = []
+    const app = openApp({
+      ego: { listProfiles: async () => profiles },
+      runLoginScript: async (script) => {
+        scripts.push(script)
+        startedSignals.shift()?.()
+        return new Promise<ScriptResult>((resolve) => {
+          finishers.push(resolve)
+        })
+      },
+    })
+    const jstCategory = app.categories.list().find((c) => c.name === '聚水潭')!
+    const account = await app.accounts.create({ categoryId: jstCategory.id, name: '批量一号' })
+    profiles = [
+      { id: account.profileDirName, name: account.name, isDefault: true },
+      { id: WPS_PROFILE_DIR_NAME, name: WPS_ACCOUNT_NAME, isDefault: false },
+    ]
+    expect(app.accounts.list().map((a) => a.id)).toEqual([account.id, WPS_ACCOUNT_ID])
+
+    const progress: LoginCheckProgress[] = []
+    const firstStarted = nextStarted()
+    const secondStarted = nextStarted()
+    const batch = app.accounts.checkAllLoginStatus((p) => progress.push(p))
+    await firstStarted
+    await expect(app.collection.runItem('jst-orders', { period: '2026-11' })).rejects.toThrow(
+      '正在检测登录状态，请等待完成后再操作',
+    )
+    expect(scripts).toHaveLength(1)
+    expect(progress).toEqual([
+      { index: 1, total: 2, accountId: account.id, accountName: account.name },
+    ])
+    finishers.shift()!({
+      status: 'ok',
+      downloads: [],
+      data: { outcome: 'auto_login_success', message: '' },
+    })
+    // The second account starts only after the first script has settled.
+    await secondStarted
+    expect(progress).toEqual([
+      { index: 1, total: 2, accountId: account.id, accountName: account.name },
+      { index: 2, total: 2, accountId: WPS_ACCOUNT_ID, accountName: WPS_ACCOUNT_NAME },
+    ])
+    finishers.shift()!({
+      status: 'ok',
+      downloads: [],
+      data: { outcome: 'already_logged_in', message: '' },
+    })
+    await expect(batch).resolves.toEqual({
+      results: [
+        {
+          accountId: account.id,
+          status: 'ready',
+          outcome: 'auto_login_success',
+          message: '',
+        },
+        {
+          accountId: WPS_ACCOUNT_ID,
+          status: 'ready',
+          outcome: 'already_logged_in',
+          message: '',
+        },
+      ],
+      errors: [],
+    })
+    expect(app.accounts.list().map((a) => [a.id, a.loginStatus])).toEqual([
+      [account.id, 'ready'],
+      [WPS_ACCOUNT_ID, 'ready'],
+    ])
+  })
+
+  it('records per-account batch errors and continues checking the remaining accounts', async () => {
+    let profiles: EgoProfile[] = []
+    const scripts: string[] = []
+    const app = openApp({
+      ego: { listProfiles: async () => profiles },
+      runLoginScript: async (script) => {
+        scripts.push(script)
+        if (scripts.length === 1) throw new Error('脚本执行失败：浏览器启动异常')
+        return { status: 'ok', downloads: [], data: { outcome: 'already_logged_in', message: '' } }
+      },
+    })
+    const jstCategory = app.categories.list().find((c) => c.name === '聚水潭')!
+    const first = await app.accounts.create({ categoryId: jstCategory.id, name: '账号一' })
+    const second = await app.accounts.create({ categoryId: jstCategory.id, name: '账号二' })
+    profiles = [first, second].map((a) => ({
+      id: a.profileDirName,
+      name: a.name,
+      isDefault: false,
+    }))
+    profiles.push({ id: WPS_PROFILE_DIR_NAME, name: WPS_ACCOUNT_NAME, isDefault: false })
+    const progress: LoginCheckProgress[] = []
+
+    await expect(app.accounts.checkAllLoginStatus((p) => progress.push(p))).resolves.toEqual({
+      results: [
+        {
+          accountId: second.id,
+          status: 'ready',
+          outcome: 'already_logged_in',
+          message: '',
+        },
+        {
+          accountId: WPS_ACCOUNT_ID,
+          status: 'ready',
+          outcome: 'already_logged_in',
+          message: '',
+        },
+      ],
+      errors: [
+        { accountId: first.id, accountName: '账号一', message: '脚本执行失败：浏览器启动异常' },
+      ],
+    })
+    expect(progress).toEqual([
+      { index: 1, total: 3, accountId: first.id, accountName: '账号一' },
+      { index: 2, total: 3, accountId: second.id, accountName: '账号二' },
+      { index: 3, total: 3, accountId: WPS_ACCOUNT_ID, accountName: WPS_ACCOUNT_NAME },
+    ])
+    expect(scripts).toHaveLength(3)
+    expect(app.accounts.list().map((a) => [a.id, a.loginStatus])).toEqual([
+      [first.id, 'pending_login'],
+      [second.id, 'ready'],
+      [WPS_ACCOUNT_ID, 'ready'],
+    ])
+  })
+
+  it('includes the built-in WPS account in accounts.list() order and skips its script when the profile is missing', async () => {
+    let profiles: EgoProfile[] = []
+    const scripts: string[] = []
+    const app = openApp({
+      ego: { listProfiles: async () => profiles },
+      runLoginScript: async (script) => {
+        scripts.push(script)
+        return { status: 'ok', downloads: [], data: { outcome: 'already_logged_in', message: '' } }
+      },
+    })
+    const jstCategory = app.categories.list().find((c) => c.name === '聚水潭')!
+    const account = await app.accounts.create({ categoryId: jstCategory.id, name: '检测一号' })
+    profiles = [{ id: account.profileDirName, name: account.name, isDefault: true }]
+    expect(app.accounts.list().map((a) => a.id)).toEqual([account.id, WPS_ACCOUNT_ID])
+    const progress: LoginCheckProgress[] = []
+
+    const batch = await app.accounts.checkAllLoginStatus((p) => progress.push(p))
+    expect(batch).toEqual({
+      results: [
+        {
+          accountId: account.id,
+          status: 'ready',
+          outcome: 'already_logged_in',
+          message: '',
+        },
+        {
+          accountId: WPS_ACCOUNT_ID,
+          status: 'pending_login',
+          outcome: 'profile_missing',
+          message: LOGIN_MESSAGES.profileMissing,
+        },
+      ],
+      errors: [],
+    })
+    expect(progress).toEqual([
+      { index: 1, total: 2, accountId: account.id, accountName: account.name },
+      { index: 2, total: 2, accountId: WPS_ACCOUNT_ID, accountName: WPS_ACCOUNT_NAME },
+    ])
+    expect(scripts).toHaveLength(1)
+    expect(scripts[0]).toContain(account.profileDirName)
   })
 
   it('releases the collection lock when runner startup fails', async () => {

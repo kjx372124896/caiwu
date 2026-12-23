@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { IpcMain } from 'electron'
 import type { WorkbenchApp } from '../core/app'
 import type { DatasetExportInput, ExcelExportTableInput } from '../core/data/excelExport'
-import { CHANNELS } from '../shared/channels'
+import { ACCOUNTS_LOGIN_PROGRESS_CHANNEL, CHANNELS } from '../shared/channels'
 import type { UpdateService } from './updater'
 
 export interface IpcExtras {
@@ -84,6 +84,11 @@ export function registerIpc(
   )
   handle(CHANNELS.accounts.checkLoginStatus, (id: string) =>
     app.accounts.checkLoginStatus(id)
+  )
+  ipcMain.handle(CHANNELS.accounts.checkAllLoginStatus, (event) =>
+    app.accounts.checkAllLoginStatus((progress) => {
+      event.sender?.send?.(ACCOUNTS_LOGIN_PROGRESS_CHANNEL, progress)
+    })
   )
   handle(CHANNELS.accounts.remove, (id: string) => app.accounts.remove(id))
   handle(CHANNELS.accounts.openEnv, (id: string) => app.accounts.openEnv(id))

@@ -6,7 +6,13 @@ import {
   type Account,
   type AccountService,
 } from './accounts/accounts'
-import { createLoginService, type LoginCheckResult } from './accounts/loginService'
+import {
+  createLoginService,
+  type LoginBatchError,
+  type LoginBatchResult,
+  type LoginCheckProgress,
+  type LoginCheckResult,
+} from './accounts/loginService'
 import { createAutomationLock, type AutomationOwner } from './automationLock'
 import {
   createCategoryService,
@@ -101,6 +107,9 @@ export interface WorkbenchApp {
     updateFields(id: string, fields: Record<string, string>): void
     setLinks(accountId: string, relationId: string, toAccountIds: string[]): void
     checkLoginStatus(id: string): Promise<LoginCheckResult>
+    checkAllLoginStatus(
+      onProgress?: (progress: LoginCheckProgress) => void,
+    ): Promise<LoginBatchResult>
     openEnv(id: string): Promise<void>
     remove(id: string): Promise<void>
   }
@@ -366,6 +375,31 @@ export function createWorkbenchApp(options: {
         assertAccountNotRemoving(id)
         return withAutomationLock('login-check', () => loginService.checkLoginStatus(id))
       },
+      checkAllLoginStatus: (onProgress) =>
+        withAutomationLock('login-check', async () => {
+          const list = accounts.list()
+          const total = list.length
+          const results: LoginCheckResult[] = []
+          const errors: LoginBatchError[] = []
+          for (const [i, account] of list.entries()) {
+            onProgress?.({
+              accountId: account.id,
+              accountName: account.name,
+              index: i + 1,
+              total,
+            })
+            try {
+              results.push(await loginService.checkLoginStatus(account.id))
+            } catch (err) {
+              errors.push({
+                accountId: account.id,
+                accountName: account.name,
+                message: err instanceof Error ? err.message : String(err),
+              })
+            }
+          }
+          return { results, errors }
+        }),
       openEnv: async (id) => {
         assertAccountNotRemoving(id)
         await withAutomationLock('open-env', () => accounts.openEnv(id))

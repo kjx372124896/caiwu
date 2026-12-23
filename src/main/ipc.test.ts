@@ -10,7 +10,7 @@ import { LOGIN_MESSAGES } from '../core/accounts/loginFlow'
 import { writeCollectionRows } from '../core/data/tables'
 import { openDatabase } from '../core/db/database'
 import { ALIPAY_BILL_HEADERS } from '../core/imports/alipayBill'
-import { CHANNELS } from '../shared/channels'
+import { CHANNELS, ACCOUNTS_LOGIN_PROGRESS_CHANNEL } from '../shared/channels'
 import { registerIpc, type IpcExtras } from './ipc'
 import type { UpdateService } from './updater'
 
@@ -49,6 +49,7 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'updateFields',
     'setLinks',
     'checkLoginStatus',
+    'checkAllLoginStatus',
     'remove',
     'openEnv',
   ],
@@ -97,7 +98,7 @@ describe('ipc channels', () => {
 
     const channels = leafChannels()
     expect(new Set(channels).size).toBe(channels.length)
-    expect(channels).toHaveLength(51)
+    expect(channels).toHaveLength(52)
 
     const tree = CHANNELS as unknown as Record<string, Record<string, string>>
     for (const [domain, methods] of Object.entries(tree)) {
@@ -123,11 +124,18 @@ describe('registerIpc', () => {
   let pickSavePath: ReturnType<typeof vi.fn<IpcExtras['pickSavePath']>>
   let updates: UpdateService
 
-  const call = async (channel: string, ...args: unknown[]): Promise<unknown> => {
+  const callWithEvent = async (
+    event: unknown,
+    channel: string,
+    ...args: unknown[]
+  ): Promise<unknown> => {
     const listener = handlers.get(channel)
     if (!listener) throw new Error(`no handler registered for ${channel}`)
-    return await listener({}, ...args)
+    return await listener(event, ...args)
   }
+
+  const call = (channel: string, ...args: unknown[]): Promise<unknown> =>
+    callWithEvent({}, channel, ...args)
 
   function withDb<T>(fn: (db: ReturnType<typeof openDatabase>) => T): T {
     const db = openDatabase(join(dataDir, 'data.db'))
@@ -346,6 +354,42 @@ describe('registerIpc', () => {
       status: 'pending_login',
       outcome: 'profile_missing',
       message: LOGIN_MESSAGES.profileMissing,
+    })
+  })
+
+  it('checks all accounts through IPC and streams progress to the sender', async () => {
+    const account = (await call(CHANNELS.accounts.create, {
+      categoryName: '聚水潭', name: '批量检测账号',
+    })) as { id: string; name: string }
+    const listed = (await call(CHANNELS.accounts.list)) as { id: string; name: string }[]
+    expect(listed.map((a) => a.id)).toEqual([account.id, 'builtin-wps-account'])
+
+    const send = vi.fn()
+    const result = await callWithEvent(
+      { sender: { send } },
+      CHANNELS.accounts.checkAllLoginStatus,
+    )
+    expect(result).toEqual({
+      results: listed.map((a) => ({
+        accountId: a.id,
+        status: 'pending_login',
+        outcome: 'profile_missing',
+        message: LOGIN_MESSAGES.profileMissing,
+      })),
+      errors: [],
+    })
+    expect(send).toHaveBeenCalledTimes(listed.length)
+    expect(send).toHaveBeenNthCalledWith(1, ACCOUNTS_LOGIN_PROGRESS_CHANNEL, {
+      index: 1,
+      total: listed.length,
+      accountId: listed[0].id,
+      accountName: listed[0].name,
+    })
+    expect(send).toHaveBeenNthCalledWith(2, ACCOUNTS_LOGIN_PROGRESS_CHANNEL, {
+      index: 2,
+      total: listed.length,
+      accountId: listed[1].id,
+      accountName: listed[1].name,
     })
   })
 

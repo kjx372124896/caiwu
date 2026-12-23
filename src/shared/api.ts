@@ -1,8 +1,13 @@
-// API exposed to the renderer as window.workbench. Every method returns a Promise
-// and every payload/result is a plain structured-clone friendly object.
+// API exposed to the renderer as window.workbench. Every invoke method returns a Promise
+// (onLoginCheckProgress is an event subscriber) and every payload/result is a plain
+// structured-clone friendly object.
 // Type-only imports keep Node-only core modules out of the renderer bundle.
 import type { Account, AccountService } from '../core/accounts/accounts'
-import type { LoginCheckResult } from '../core/accounts/loginService'
+import type {
+  LoginBatchResult,
+  LoginCheckProgress,
+  LoginCheckResult,
+} from '../core/accounts/loginService'
 import type {
   Category,
   CategoryField,
@@ -65,6 +70,8 @@ export interface WorkbenchApi {
     updateFields(id: string, fields: Record<string, string>): Promise<void>
     setLinks(accountId: string, relationId: string, toAccountIds: string[]): Promise<void>
     checkLoginStatus(id: string): Promise<LoginCheckResult>
+    checkAllLoginStatus(): Promise<LoginBatchResult>
+    onLoginCheckProgress(listener: (progress: LoginCheckProgress) => void): () => void
     remove(id: string): Promise<void>
     openEnv(id: string): Promise<void>
   }

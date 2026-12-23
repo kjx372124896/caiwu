@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { LoginCheckProgress } from '../core/accounts/loginService'
 import type { WorkbenchApi } from '../shared/api'
-import { CHANNELS } from '../shared/channels'
+import { ACCOUNTS_LOGIN_PROGRESS_CHANNEL, CHANNELS } from '../shared/channels'
 
 const invoke = <T>(channel: string, ...args: unknown[]): Promise<T> =>
   ipcRenderer.invoke(channel, ...args) as Promise<T>
@@ -39,6 +40,14 @@ const api: WorkbenchApi = {
     setLinks: (accountId, relationId, toAccountIds) =>
       invoke(CHANNELS.accounts.setLinks, accountId, relationId, toAccountIds),
     checkLoginStatus: (id) => invoke(CHANNELS.accounts.checkLoginStatus, id),
+    checkAllLoginStatus: () => invoke(CHANNELS.accounts.checkAllLoginStatus),
+    onLoginCheckProgress: (listener) => {
+      const wrapped = (_event: unknown, progress: LoginCheckProgress): void => listener(progress)
+      ipcRenderer.on(ACCOUNTS_LOGIN_PROGRESS_CHANNEL, wrapped)
+      return () => {
+        ipcRenderer.removeListener(ACCOUNTS_LOGIN_PROGRESS_CHANNEL, wrapped)
+      }
+    },
     remove: (id) => invoke(CHANNELS.accounts.remove, id),
     openEnv: (id) => invoke(CHANNELS.accounts.openEnv, id)
   },
