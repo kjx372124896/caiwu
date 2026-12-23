@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { IngestRawFileResult } from '../data/rawFiles'
+import type { LoginStatus } from '../accounts/accounts'
+import type { LoginCheckResult } from '../accounts/loginService'
 import { type Db, migrate, openDatabase } from '../db/database'
 import { type CollectionRegistry, createCollectionRegistry } from './registry'
 import { type CollectionRunner, createCollectionRunner } from './runner'
@@ -73,7 +75,12 @@ interface Harness {
   runner(
     runScript: (item: CollectionItem, ctx: ScriptContext) => Promise<ScriptResult>,
     ingest: ReturnType<typeof vi.fn>,
-    extra?: { now?: () => Date; newId?: () => string },
+    extra?: {
+      now?: () => Date
+      newId?: () => string
+      autoRelogin?: (accountId: string) => Promise<LoginCheckResult>
+      setLoginStatus?: (accountId: string, status: LoginStatus) => void
+    },
   ): CollectionRunner
 }
 
@@ -159,6 +166,16 @@ function bindDemo(h: Harness, runner: CollectionRunner, categoryId = 'cat-1', ac
     params: { prefix: 'p' },
     enabled: true,
   })
+}
+
+function autoLoginReady(overrides: Partial<LoginCheckResult> = {}): LoginCheckResult {
+  return {
+    accountId: 'acc-1',
+    status: 'ready',
+    outcome: 'auto_login_success',
+    message: '',
+    ...overrides,
+  }
 }
 
 describe('collection runner (local orchestration)', () => {
@@ -683,6 +700,254 @@ describe('collection runner (local orchestration)', () => {
     const runs = r.getBatch(batchId).runs.filter((run) => run.itemId === 'wps-purchase-registration')
     expect(runs.some((run) => run.status === 'failed' && /在线表格绑定不存在/.test(run.message))).toBe(true)
     expect(runs.some((run) => run.status === 'success' && run.accountId === 'store-1' && run.executorAccountId === WPS_ACCOUNT_ID)).toBe(true)
+  })
+
+  it('auto-relogins with the password toolbox and retries once on login_required', async () => {
+    const h = createHarness()
+    h.addCategory('cat-1', '聚水潭')
+    h.addAccount('acc-1', 'cat-1', '店A')
+    const ingest = vi.fn().mockResolvedValue(makeIngestResult('rf-1', { rowCount: 1, columnCount: 1 }))
+    const runScript = vi.fn(async (_item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> => {
+      if (runScript.mock.calls.length === 1) {
+        return { status: 'login_required', message: '登录已失效', downloads: [] }
+      }
+      return writeJsonReport(ctx)
+    })
+    const autoRelogin = vi.fn(async () => autoLoginReady())
+    const setLoginStatus = vi.fn()
+    const r = h.runner(runScript, ingest, { autoRelogin, setLoginStatus })
+    bindDemo(h, r)
+
+    const { batchId } = await r.runItem('demo', { period: '2026-11' })
+    await r.whenIdle()
+    const run = r.getBatch(batchId).runs[0]
+    expect(runScript).toHaveBeenCalledTimes(2)
+    expect(autoRelogin).toHaveBeenCalledTimes(1)
+    expect(autoRelogin).toHaveBeenCalledWith('acc-1')
+    expect(run.status).toBe('success')
+    expect(run.logText).toContain('检测到登录失效，正在尝试使用密码工具箱自动登录')
+    expect(run.logText).toContain('自动登录成功，重新执行采集')
+    expect(setLoginStatus).toHaveBeenCalledWith('acc-1', 'ready')
+    expect(setLoginStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('cleans runDir before retrying after auto-relogin', async () => {
+    const h = createHarness()
+    h.addCategory('cat-1', '聚水潭')
+    h.addAccount('acc-1', 'cat-1', '店A')
+    const ingest = vi.fn().mockResolvedValue(makeIngestResult('rf-1', { rowCount: 1, columnCount: 1 }))
+    let staleRemained: boolean | null = null
+    const runScript = vi.fn(async (_item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> => {
+      if (runScript.mock.calls.length === 1) {
+        writeFileSync(join(ctx.outDir, 'stale.tmp'), 'stale', 'utf8')
+        return { status: 'login_required', message: '需要登录', downloads: [] }
+      }
+      staleRemained = existsSync(join(ctx.outDir, 'stale.tmp'))
+      return writeJsonReport(ctx)
+    })
+    const autoRelogin = vi.fn(async () => autoLoginReady())
+    const r = h.runner(runScript, ingest, { autoRelogin, setLoginStatus: vi.fn() })
+    bindDemo(h, r)
+
+    const { batchId } = await r.runItem('demo', { period: '2026-11' })
+    await r.whenIdle()
+    const run = r.getBatch(batchId).runs[0]
+    expect(staleRemained).toBe(false)
+    expect(run.status).toBe('success')
+    expect(ingest).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops after one retry and marks expired when the retry still requires login', async () => {
+    const h = createHarness()
+    h.addCategory('cat-1', '聚水潭')
+    h.addAccount('acc-1', 'cat-1', '店A')
+    const ingest = vi.fn()
+    const runScript = vi.fn(async (): Promise<ScriptResult> => ({
+      status: 'login_required',
+      message: '需要登录',
+      downloads: [],
+    }))
+    const autoRelogin = vi.fn(async () => autoLoginReady())
+    const setLoginStatus = vi.fn()
+    const r = h.runner(runScript, ingest, { autoRelogin, setLoginStatus })
+    bindDemo(h, r)
+
+    const { batchId } = await r.runItem('demo', { period: '2026-11' })
+    await r.whenIdle()
+    const run = r.getBatch(batchId).runs[0]
+    expect(runScript).toHaveBeenCalledTimes(2)
+    expect(autoRelogin).toHaveBeenCalledTimes(1)
+    expect(run.status).toBe('login_required')
+    expect(run.message).toContain('自动登录后仍未登录')
+    expect(setLoginStatus).toHaveBeenCalledWith('acc-1', 'expired')
+    expect(setLoginStatus).not.toHaveBeenCalledWith('acc-1', 'ready')
+  })
+
+  it('keeps login_required without retrying when auto-login is not successful', async () => {
+    const h = createHarness()
+    h.addCategory('cat-1', '聚水潭')
+    h.addAccount('acc-1', 'cat-1', '店A')
+    const ingest = vi.fn()
+    const runScript = vi.fn(async (): Promise<ScriptResult> => ({
+      status: 'login_required',
+      message: '需要登录',
+      downloads: [],
+    }))
+    const autoRelogin = vi.fn(async () =>
+      autoLoginReady({
+        status: 'expired',
+        outcome: 'manual_login_required',
+        message: '需要完成验证或扫码...',
+      }),
+    )
+    const setLoginStatus = vi.fn()
+    const r = h.runner(runScript, ingest, { autoRelogin, setLoginStatus })
+    bindDemo(h, r)
+
+    const { batchId } = await r.runItem('demo', { period: '2026-11' })
+    await r.whenIdle()
+    const run = r.getBatch(batchId).runs[0]
+    expect(runScript).toHaveBeenCalledTimes(1)
+    expect(run.status).toBe('login_required')
+    expect(run.message).toContain('需要登录')
+    expect(run.message).toContain('自动登录未成功：需要完成验证或扫码...')
+    expect(run.logText).toContain('自动登录未成功：需要完成验证或扫码...')
+    expect(setLoginStatus).not.toHaveBeenCalled()
+  })
+
+  it('keeps login_required without retrying when auto-login throws an infrastructure error', async () => {
+    const h = createHarness()
+    h.addCategory('cat-1', '聚水潭')
+    h.addAccount('acc-1', 'cat-1', '店A')
+    const ingest = vi.fn()
+    const runScript = vi.fn(async (): Promise<ScriptResult> => ({
+      status: 'login_required',
+      message: '需要登录',
+      downloads: [],
+    }))
+    const autoRelogin = vi.fn(async (): Promise<LoginCheckResult> => {
+      throw new Error('ego-browser timed out')
+    })
+    const setLoginStatus = vi.fn()
+    const r = h.runner(runScript, ingest, { autoRelogin, setLoginStatus })
+    bindDemo(h, r)
+
+    const { batchId } = await r.runItem('demo', { period: '2026-11' })
+    await r.whenIdle()
+    const run = r.getBatch(batchId).runs[0]
+    expect(runScript).toHaveBeenCalledTimes(1)
+    expect(run.status).toBe('login_required')
+    expect(run.message).toContain('自动登录失败：ego-browser timed out')
+    expect(run.logText).toContain('自动登录失败：ego-browser timed out')
+    expect(setLoginStatus).not.toHaveBeenCalled()
+  })
+
+  it('keeps plain login_required behavior when autoRelogin is not injected', async () => {
+    const h = createHarness()
+    h.addCategory('cat-1', '聚水潭')
+    h.addAccount('acc-1', 'cat-1', '店A')
+    const runScript = vi.fn(async (): Promise<ScriptResult> => ({
+      status: 'login_required',
+      message: '需要登录',
+      downloads: [],
+    }))
+    const setLoginStatus = vi.fn()
+    const r = h.runner(runScript, vi.fn(), { setLoginStatus })
+    bindDemo(h, r)
+
+    const { batchId } = await r.runItem('demo', { period: '2026-11' })
+    await r.whenIdle()
+    const run = r.getBatch(batchId).runs[0]
+    expect(runScript).toHaveBeenCalledTimes(1)
+    expect(run.status).toBe('login_required')
+    expect(run.message).toBe('需要登录')
+    expect(setLoginStatus).not.toHaveBeenCalled()
+  })
+
+  it('auto-relogins WPS purchase runs with the WPS executor account', async () => {
+    const h = createHarness()
+    h.addCategory(WPS_CATEGORY_ID, 'WPS')
+    h.addCategory('builtin-category-store', '店铺账号')
+    h.db.prepare(
+      `INSERT INTO accounts (id, category_id, name, profile_dir_name, default_login_url, login_status, note, created_at, updated_at)
+       VALUES (?, ?, 'WPS', 'WPS', 'https://www.kdocs.cn/', 'ready', '', ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, WPS_CATEGORY_ID, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+    h.addAccount('store-1', 'builtin-category-store', '店铺一号')
+    h.db.prepare(`UPDATE accounts SET profile_dir_name = 'store-dir-1' WHERE id = 'store-1'`).run()
+    const ts = '2026-01-01T00:00:00.000Z'
+    h.db.prepare(
+      `INSERT INTO wps_spreadsheets (id, account_id, store_account_id, url, sort_order, created_at, updated_at)
+       VALUES ('ws-1', ?, 'store-1', 'https://www.kdocs.cn/l/abc', 1, ?, ?)`,
+    ).run(WPS_ACCOUNT_ID, ts, ts)
+    const ingest = vi.fn().mockResolvedValue(makeIngestResult('rf-wps', { rowCount: 2, columnCount: 6 }))
+    const captured: ScriptContext[] = []
+    const runScript = vi.fn(async (_item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> => {
+      captured.push(ctx)
+      if (runScript.mock.calls.length === 1) {
+        return { status: 'login_required', message: 'WPS 登录失效', downloads: [] }
+      }
+      return writeJsonReport(ctx, [{ 店铺: '店铺一号', 日期: '2026-11-02' }])
+    })
+    const autoRelogin = vi.fn(async () => autoLoginReady({ accountId: WPS_ACCOUNT_ID }))
+    const setLoginStatus = vi.fn()
+    const r = h.runner(runScript, ingest, { autoRelogin, setLoginStatus })
+    const columns = { date: '日期', subOrderNo: '订单', purchaseNo: '采购', purchaseAmount: '金额', refundAmount: '退款' }
+    r.saveBinding('wps-purchase-registration', {
+      categoryId: WPS_CATEGORY_ID,
+      accountIds: [WPS_ACCOUNT_ID],
+      params: { tables: [{ spreadsheetId: 'ws-1', sheetName: '采购', headerRow: 1, columns }] },
+      enabled: true,
+    })
+
+    const { batchId } = await r.runItem('wps-purchase-registration', { period: '2026-11' })
+    await r.whenIdle()
+    const run = r.getBatch(batchId).runs[0]
+    expect(autoRelogin).toHaveBeenCalledTimes(1)
+    expect(autoRelogin).toHaveBeenCalledWith(WPS_ACCOUNT_ID)
+    expect(autoRelogin).not.toHaveBeenCalledWith('store-1')
+    expect(captured.map((ctx) => ctx.profileDirName)).toEqual(['WPS', 'WPS'])
+    expect(run).toMatchObject({
+      status: 'success',
+      accountId: 'store-1',
+      executorAccountId: WPS_ACCOUNT_ID,
+    })
+    expect(setLoginStatus).toHaveBeenCalledWith(WPS_ACCOUNT_ID, 'ready')
+  })
+
+  it('reports ready for a normal successful run and leaves status alone for plain failures', async () => {
+    const h = createHarness()
+    h.addCategory('cat-1', '聚水潭')
+    h.addAccount('acc-1', 'cat-1', '店A')
+    const ingest = vi.fn().mockResolvedValue(makeIngestResult('rf-1', { rowCount: 1, columnCount: 1 }))
+    const autoRelogin = vi.fn(async () => autoLoginReady())
+    const setLoginStatus = vi.fn()
+    const r = h.runner((_item, ctx) => Promise.resolve(writeJsonReport(ctx)), ingest, {
+      autoRelogin,
+      setLoginStatus,
+    })
+    bindDemo(h, r)
+
+    const first = await r.runItem('demo', { period: '2026-11' })
+    await r.whenIdle()
+    expect(r.getBatch(first.batchId).runs[0].status).toBe('success')
+    expect(autoRelogin).not.toHaveBeenCalled()
+    expect(setLoginStatus).toHaveBeenCalledWith('acc-1', 'ready')
+    expect(setLoginStatus).toHaveBeenCalledTimes(1)
+
+    const failingSetLoginStatus = vi.fn()
+    const failingRunner = h.runner(
+      async () => ({ status: 'failed', message: '脚本出错', downloads: [] }),
+      ingest,
+      { autoRelogin, setLoginStatus: failingSetLoginStatus },
+    )
+    bindDemo(h, failingRunner)
+    const second = await failingRunner.runItem('demo', { period: '2026-11' })
+    await failingRunner.whenIdle()
+    expect(failingRunner.getBatch(second.batchId).runs[0]).toMatchObject({
+      status: 'failed',
+      message: '脚本出错',
+    })
+    expect(failingSetLoginStatus).not.toHaveBeenCalled()
   })
 
 })

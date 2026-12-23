@@ -5,6 +5,8 @@ import type { RawFileIngestor } from '../data/rawFiles'
 import { type Db, transaction } from '../db/database'
 import type { CollectionRegistry } from './registry'
 import type { CollectionItem, ScriptContext, ScriptResult } from './types'
+import type { LoginStatus } from '../accounts/accounts'
+import type { LoginCheckResult } from '../accounts/loginService'
 import { WPS_ACCOUNT_ID } from '../accounts/wpsConstants'
 import { createWpsSpreadsheetService, type WpsSpreadsheetService } from '../accounts/wpsSpreadsheets'
 import { WPS_PURCHASE_ITEM_ID } from './items/wpsPurchaseRegistration'
@@ -143,6 +145,10 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+function appendMessage(base: string | undefined, suffix: string): string {
+  return base ? `${base}；${suffix}` : suffix
+}
+
 function defaultParams(item: CollectionItem): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const field of item.paramFields) out[field.key] = field.default
@@ -249,12 +255,14 @@ export function createCollectionRunner(
     tmpRoot: string
     ingest: RawFileIngestor
     runScript: (item: CollectionItem, ctx: ScriptContext) => Promise<ScriptResult>
+    autoRelogin?: (accountId: string) => Promise<LoginCheckResult>
+    setLoginStatus?: (accountId: string, status: LoginStatus) => void
     wpsSpreadsheets?: Pick<WpsSpreadsheetService, 'list'>
     now?: () => Date
     newId?: () => string
   },
 ): CollectionRunner {
-  const { registry, tmpRoot, ingest, runScript } = deps
+  const { registry, tmpRoot, ingest, runScript, autoRelogin, setLoginStatus } = deps
   const now = deps.now ?? (() => new Date())
   const newId = deps.newId ?? randomUUID
   const wpsSpreadsheets = deps.wpsSpreadsheets ?? createWpsSpreadsheetService(db)
@@ -579,10 +587,12 @@ export function createCollectionRunner(
     const parseErrors: { rowNumber?: number; message: string }[] = []
     let status: CollectionRun['status'] = 'failed'
     let message = ''
+    let executorId = account.id
 
     try {
       mkdirSync(runDir, { recursive: true })
       const executor = entry.profileAccount ?? account
+      executorId = executor.id
       const ctx: ScriptContext = {
         itemId: item.id,
         runId,
@@ -596,11 +606,41 @@ export function createCollectionRunner(
         taskSpaceName: 'wb-' + item.id + '-' + runId.slice(0, 8),
       }
 
-      let result: ScriptResult
-      try {
-        result = await runScript(item, ctx)
-      } catch (err) {
-        result = { status: 'failed', message: errorMessage(err), downloads: [] }
+      const runOnce = async (): Promise<ScriptResult> => {
+        try {
+          return await runScript(item, ctx)
+        } catch (err) {
+          return { status: 'failed', message: errorMessage(err), downloads: [] }
+        }
+      }
+
+      let result = await runOnce()
+      if (result.status === 'login_required' && autoRelogin) {
+        logLines.push('检测到登录失效，正在尝试使用密码工具箱自动登录')
+        try {
+          const login = await autoRelogin(executorId)
+          if (login.status === 'ready') {
+            logLines.push('自动登录成功，重新执行采集')
+            rmSync(runDir, { recursive: true, force: true })
+            mkdirSync(runDir, { recursive: true })
+            result = await runOnce()
+            if (result.status === 'login_required') {
+              result = {
+                ...result,
+                message: appendMessage(result.message, '自动登录后仍未登录'),
+              }
+              setLoginStatus?.(executorId, 'expired')
+            }
+          } else {
+            const reason = `自动登录未成功：${login.message}`
+            logLines.push(reason)
+            result = { ...result, message: appendMessage(result.message, reason) }
+          }
+        } catch (err) {
+          const reason = `自动登录失败：${errorMessage(err)}`
+          logLines.push(reason)
+          result = { ...result, message: appendMessage(result.message, reason) }
+        }
       }
       if (result.message) logLines.push(result.message)
 
@@ -632,6 +672,7 @@ export function createCollectionRunner(
           } else {
             status = 'success'
             message = result.message ?? ''
+            setLoginStatus?.(executorId, 'ready')
           }
         }
       } else if (result.status === 'login_required' || result.status === 'failed') {

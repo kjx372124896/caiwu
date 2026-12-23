@@ -227,11 +227,19 @@ export function createWorkbenchApp(options: {
   const defaultRunScript = async (item: CollectionItem, ctx: ScriptContext): Promise<ScriptResult> =>
     (await runEgoScript({ script: item.buildScript(ctx) })).result
 
+  const runLoginScript =
+    options.runLoginScript ??
+    (async (script: string): Promise<ScriptResult> =>
+      (await runEgoScript({ script, timeoutMs: 150000 })).result)
+  const loginService = createLoginService(db, { ego, runLoginScript, now, newId })
+
   const collectionRunner = createCollectionRunner(db, {
     registry: collectionRegistry,
     tmpRoot: join(dataDir, 'tmp', 'collect'),
     ingest: (input) => importRawFileAndIngest(db, collectionRegistry, input, { dataDir, now, newId }),
     runScript: options.runScript ?? defaultRunScript,
+    autoRelogin: (id) => loginService.autoLoginAccount(id),
+    setLoginStatus: (id, status) => loginService.markLoginStatus(id, status),
     now,
     newId,
   })
@@ -240,11 +248,6 @@ export function createWorkbenchApp(options: {
     options.runInspectScript ??
     (async (script: string): Promise<ScriptResult> =>
       (await runEgoScript({ script, timeoutMs: 60000 })).result)
-  const runLoginScript =
-    options.runLoginScript ??
-    (async (script: string): Promise<ScriptResult> =>
-      (await runEgoScript({ script, timeoutMs: 150000 })).result)
-  const loginService = createLoginService(db, { ego, runLoginScript, now, newId })
 
   const automationLock = createAutomationLock()
   const withAutomationLock = async <T>(

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
 import { openDatabase } from './db/database'
+import type { EgoProfile } from './profiles/egoCli'
 
 describe('workbench collection with local sqlite storage', () => {
   let base: string
@@ -14,11 +15,13 @@ describe('workbench collection with local sqlite storage', () => {
 
   function openApp(opts: {
     runScript?: (item: CollectionItem, ctx: ScriptContext) => Promise<ScriptResult>
+    runLoginScript?: (script: string) => Promise<ScriptResult>
+    profiles?: EgoProfile[]
   } = {}): WorkbenchApp {
     const app = createWorkbenchApp({
       dataDir,
       defaultProfileRoot: defaultRoot,
-      ego: { listProfiles: async () => [] },
+      ego: { listProfiles: async () => opts.profiles ?? [] },
       profileBrowser: {
         openProfile: async () => {},
         removeProfile: async (root, dir) => {
@@ -26,6 +29,7 @@ describe('workbench collection with local sqlite storage', () => {
         },
       },
       runScript: opts.runScript,
+      runLoginScript: opts.runLoginScript,
     })
     apps.push(app)
     return app
@@ -166,5 +170,87 @@ describe('workbench collection with local sqlite storage', () => {
     const other = await app.accounts.create({ categoryId: cat.id, name: '店B' })
     await expect(app.accounts.remove(other.id)).resolves.toBeUndefined()
     expect(() => app.accounts.get(other.id)).toThrow('账号不存在')
+  })
+
+  it('auto-relogins via the password toolbox and retries a collection run once on login_required', async () => {
+    const profiles: EgoProfile[] = []
+    const loginScripts: string[] = []
+    let collectionCalls = 0
+    const app = openApp({
+      profiles,
+      runLoginScript: async (script) => {
+        loginScripts.push(script)
+        return {
+          status: 'ok',
+          downloads: [],
+          data: { outcome: 'auto_login_success', message: '' },
+        }
+      },
+      runScript: async (_item, ctx) => {
+        collectionCalls += 1
+        if (collectionCalls === 1) {
+          return { status: 'login_required', message: '需要登录', downloads: [] }
+        }
+        const file = join(ctx.outDir, 'report.json')
+        writeFileSync(file, JSON.stringify([{ 内部订单号: 1 }]), 'utf8')
+        return { status: 'ok', downloads: [{ path: file, name: 'report.json' }] }
+      },
+    })
+    const { accountId } = await prepareBinding(app)
+    profiles.push({
+      id: app.accounts.get(accountId).profileDirName,
+      name: '店A',
+      isDefault: false,
+    })
+
+    const { batchId } = await app.collection.runItem('jst-orders', { period: '2026-11' })
+    await app.collection.whenIdle()
+    const run = app.collection.getBatch(batchId).runs[0]
+    expect(run.status).toBe('success')
+    expect(collectionCalls).toBe(2)
+    expect(loginScripts).toHaveLength(1)
+    expect(loginScripts[0]).toContain('"mode":"auto-login"')
+    expect(app.accounts.get(accountId).loginStatus).toBe('ready')
+  })
+
+  it('keeps a run login_required with the auto-login reason and marks the account expired when auto-login fails', async () => {
+    const profiles: EgoProfile[] = []
+    const loginScripts: string[] = []
+    let collectionCalls = 0
+    const app = openApp({
+      profiles,
+      runLoginScript: async (script) => {
+        loginScripts.push(script)
+        return {
+          status: 'ok',
+          downloads: [],
+          data: {
+            outcome: 'manual_login_required',
+            message: '需要完成验证或扫码，请打开环境手动登录',
+          },
+        }
+      },
+      runScript: async () => {
+        collectionCalls += 1
+        return { status: 'login_required', message: '需要登录', downloads: [] }
+      },
+    })
+    const { accountId } = await prepareBinding(app)
+    profiles.push({
+      id: app.accounts.get(accountId).profileDirName,
+      name: '店A',
+      isDefault: false,
+    })
+
+    const { batchId } = await app.collection.runItem('jst-orders', { period: '2026-11' })
+    await app.collection.whenIdle()
+    const run = app.collection.getBatch(batchId).runs[0]
+    expect(run.status).toBe('login_required')
+    expect(run.message).toContain('需要完成验证或扫码，请打开环境手动登录')
+    expect(run.message).toContain('自动登录未成功：')
+    expect(collectionCalls).toBe(1)
+    expect(loginScripts).toHaveLength(1)
+    expect(loginScripts[0]).toContain('"mode":"auto-login"')
+    expect(app.accounts.get(accountId).loginStatus).toBe('expired')
   })
 })
