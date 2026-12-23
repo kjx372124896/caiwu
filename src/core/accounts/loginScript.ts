@@ -271,16 +271,103 @@ const stepFn = async (arg) => {
   if (step === 'findSubmitButton') {
     const pw = findVisiblePassword();
     const labels = ['登录', '登 录', '立即登录', '登陆', 'sign in', 'log in'];
-    const matchesButtonText = (el) => {
-      if (!visible(el) || el.disabled) return false;
-      const text = textOf(el).toLowerCase();
+    const compactLabels = ['登录', '立即登录', '登陆', 'signin', 'login'];
+    const tokenLabels = ['登录', '立即登录', '登陆', 'sign', 'in', 'log', 'login'];
+    const isSubmitLabel = (raw) => {
+      const text = String(raw || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      if (!text) return false;
       for (const label of labels) {
         if (text === label) return true;
+      }
+      const compact = text.replace(/\\s+/g, '');
+      for (const label of compactLabels) {
+        if (compact === label) return true;
+      }
+      // 允许“登录 / Login”这类拆分文案；仍拒绝“密码登录”“登录帮助”等非提交文案
+      const tokens = text.split(/[\\s\\/|｜·,，]+/).filter(Boolean);
+      if (tokens.length === 0) return false;
+      for (const token of tokens) {
+        if (tokenLabels.indexOf(token) < 0) return false;
+      }
+      return true;
+    };
+    const matchesButtonText = (el) => {
+      if (!el || !visible(el) || el.disabled) return false;
+      const tag = String(el.tagName || '').toLowerCase();
+      if (tag === 'input') {
+        const type = String(el.type || '').toLowerCase();
+        if (type !== 'submit' && type !== 'button') return false;
+      }
+      return isSubmitLabel(textOf(el));
+    };
+    const isAfterPassword = (el) => {
+      if (!pw) return false;
+      try {
+        return !!(pw.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+      } catch (err) {
+        return false;
+      }
+    };
+    const hasClickAffordance = (el, stopAt) => {
+      let node = el;
+      let depth = 0;
+      while (node && node.nodeType === 1 && depth < 6) {
+        try {
+          if (typeof node.onclick === 'function') return true;
+          if (node.getAttribute) {
+            const role = String(node.getAttribute('role') || '').toLowerCase();
+            if (role === 'button' || role === 'link') return true;
+            if (node.hasAttribute('onclick')) return true;
+          }
+        } catch (err) {}
+        try {
+          const doc = node.ownerDocument || document;
+          const win = doc.defaultView || window;
+          const style = win && win.getComputedStyle ? win.getComputedStyle(node) : null;
+          if (style && String(style.cursor || '') === 'pointer') return true;
+        } catch (err) {}
+        if (node === stopAt || node === document.body || node === document.documentElement) break;
+        node = node.parentElement;
+        depth += 1;
       }
       return false;
     };
     const pickIn = (root) => {
       if (!root) return null;
+      // 优先级：显式 submit 选择器 > 可交互元素上的登录文案 > 可点击容器上的登录文案。
+      // 同一优先级内优先密码框之后的元素，避免点到页头/标题里的“登录”文本。
+      for (const sel of Array.isArray(arg.submitSelectors) ? arg.submitSelectors : []) {
+        let nodes = [];
+        try {
+          nodes = Array.from(root.querySelectorAll(String(sel)));
+        } catch (err) {
+          nodes = [];
+        }
+        for (const el of nodes) {
+          if (visible(el) && !el.disabled && isAfterPassword(el)) return el;
+        }
+      }
+      let interactive = [];
+      try {
+        interactive = Array.from(
+          root.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"]'),
+        );
+      } catch (err) {
+        interactive = [];
+      }
+      for (const el of interactive) {
+        if (matchesButtonText(el) && isAfterPassword(el)) return el;
+      }
+      let containers = [];
+      try {
+        containers = Array.from(root.querySelectorAll('span, div, li, label, p'));
+      } catch (err) {
+        containers = [];
+      }
+      for (const el of containers) {
+        if (matchesButtonText(el) && hasClickAffordance(el, root) && isAfterPassword(el)) return el;
+      }
+      // 兜底：没有位于密码框之后的候选时，再按同样优先级接受密码框之前的元素。
       for (const sel of Array.isArray(arg.submitSelectors) ? arg.submitSelectors : []) {
         let nodes = [];
         try {
@@ -292,15 +379,12 @@ const stepFn = async (arg) => {
           if (visible(el) && !el.disabled) return el;
         }
       }
-      let nodes = [];
-      try {
-        nodes = Array.from(
-          root.querySelectorAll('button, a, input[type="submit"], input[type="button"], [role="button"], span, div'),
-        );
-      } catch (err) {
-        nodes = [];
+      for (const el of interactive) {
+        if (matchesButtonText(el)) return el;
       }
-      for (const el of nodes) if (matchesButtonText(el)) return el;
+      for (const el of containers) {
+        if (matchesButtonText(el) && hasClickAffordance(el, root)) return el;
+      }
       return null;
     };
     let button = null;

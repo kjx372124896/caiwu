@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest'
 import { parseResultMarker } from '../collection/runtime'
 import {
   LOGIN_MESSAGES,
@@ -160,6 +161,30 @@ function successHandlers(overrides: Record<string, StepHandler> = {}): Record<st
 
 function outcomeOf(result: ReturnType<typeof parseResultMarker>): LoginScriptData | undefined {
   return result?.data as LoginScriptData | undefined
+}
+
+function extractStepFn(script: string): (arg: StepArg) => Promise<unknown> {
+  const start = script.indexOf('const stepFn = ')
+  const end = script.indexOf('\nconst runFlow = ')
+  const code = script.slice(start, end).replace(/;\s*$/, '')
+  return new Function(code + '; return stepFn;')() as (arg: StepArg) => Promise<unknown>
+}
+
+function mockRect(el: Element, left: number, top: number, width: number, height: number) {
+  Object.defineProperty(el, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => ({
+      left,
+      top,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    }),
+  })
 }
 
 describe('loginScript configuration', () => {
@@ -509,5 +534,86 @@ describe('loginScript flow', () => {
       { name: 'wb-login-test', opts: { profileId: 'acct-p1' } },
     ])
     expect(taskCalls.finished).toEqual([{ keep: [] }])
+  })
+})
+
+describe('generated stepFn submit button lookup in DOM', () => {
+  const platform = platformFor('聚水潭')
+  const stepFn = extractStepFn(build(platform, 'check'))
+  const baseSelectors = {
+    usernameSelectors: platform.usernameSelectors,
+    passwordSelectors: platform.passwordSelectors,
+    submitSelectors: platform.submitSelectors,
+    loginHostPattern: platform.loginHostPattern,
+  }
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  function findSubmit() {
+    return stepFn({ step: 'findSubmitButton', ...baseSelectors })
+  }
+
+  it('prefers a type=button with nested span over an earlier non-interactive 登录 heading', async () => {
+    document.body.innerHTML = `
+      <div id="heading">登录</div>
+      <div class="login-panel">
+        <input id="account" type="text" />
+        <input id="password" type="password" />
+        <button id="submit" type="button"><span>登 录</span></button>
+      </div>
+    `
+    const heading = document.getElementById('heading')!
+    const account = document.getElementById('account')!
+    const password = document.getElementById('password')!
+    const button = document.getElementById('submit')!
+    mockRect(heading, 0, 0, 200, 40)
+    mockRect(account, 10, 60, 200, 30)
+    mockRect(password, 10, 100, 200, 30)
+    mockRect(button, 10, 140, 120, 36)
+    // 密码框不在 <form> 中：pw.form 为 null，且 button 没有 type=submit
+    expect((password as HTMLInputElement).form).toBeNull()
+
+    expect(await findSubmit()).toEqual({ x: 70, y: 158 })
+  })
+
+  it('skips headings and 密码登录 tabs and uses a clickable container only as fallback', async () => {
+    document.body.innerHTML = `
+      <form>
+        <input id="password" type="password" />
+        <div id="heading">登录</div>
+        <div id="tab" style="cursor:pointer">密码登录</div>
+        <div id="fake" style="cursor:pointer">登录</div>
+      </form>
+    `
+    const password = document.getElementById('password')!
+    const heading = document.getElementById('heading')!
+    const tab = document.getElementById('tab')!
+    const fake = document.getElementById('fake')!
+    mockRect(password, 10, 40, 200, 30)
+    mockRect(heading, 10, 80, 200, 30)
+    mockRect(tab, 10, 120, 100, 30)
+    mockRect(fake, 10, 160, 100, 36)
+
+    expect(await findSubmit()).toEqual({ x: 60, y: 178 })
+  })
+
+  it('matches compound interactive labels like 登录 / Login ahead of clickable containers', async () => {
+    document.body.innerHTML = `
+      <div id="clickable" style="cursor:pointer">登录 / Login</div>
+      <form>
+        <a id="trigger" role="button">登录 / Login</a>
+        <input id="password" type="password" />
+      </form>
+    `
+    const clickable = document.getElementById('clickable')!
+    const trigger = document.getElementById('trigger')!
+    const password = document.getElementById('password')!
+    mockRect(clickable, 0, 0, 200, 40)
+    mockRect(trigger, 10, 50, 160, 36)
+    mockRect(password, 10, 100, 200, 30)
+
+    expect(await findSubmit()).toEqual({ x: 90, y: 68 })
   })
 })
