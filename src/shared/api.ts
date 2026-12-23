@@ -1,7 +1,8 @@
 // API exposed to the renderer as window.workbench. Every method returns a Promise
 // and every payload/result is a plain structured-clone friendly object.
 // Type-only imports keep Node-only core modules out of the renderer bundle.
-import type { Account, AccountService, LoginStatus } from '../core/accounts/accounts'
+import type { Account, AccountService } from '../core/accounts/accounts'
+import type { LoginCheckResult } from '../core/accounts/loginService'
 import type {
   Category,
   CategoryField,
@@ -63,7 +64,7 @@ export interface WorkbenchApi {
     setDefaultLoginUrl(id: string, url: string): Promise<void>
     updateFields(id: string, fields: Record<string, string>): Promise<void>
     setLinks(accountId: string, relationId: string, toAccountIds: string[]): Promise<void>
-    refreshLoginStatus(id: string): Promise<LoginStatus>
+    checkLoginStatus(id: string): Promise<LoginCheckResult>
     remove(id: string): Promise<void>
     openEnv(id: string): Promise<void>
   }

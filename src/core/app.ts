@@ -5,8 +5,8 @@ import {
   createAccountService,
   type Account,
   type AccountService,
-  type LoginStatus,
 } from './accounts/accounts'
+import { createLoginService, type LoginCheckResult } from './accounts/loginService'
 import {
   createCategoryService,
   seedBuiltInCategories,
@@ -99,7 +99,7 @@ export interface WorkbenchApp {
     setDefaultLoginUrl(id: string, url: string): void
     updateFields(id: string, fields: Record<string, string>): void
     setLinks(accountId: string, relationId: string, toAccountIds: string[]): void
-    refreshLoginStatus(id: string): Promise<LoginStatus>
+    checkLoginStatus(id: string): Promise<LoginCheckResult>
     openEnv(id: string): Promise<void>
     remove(id: string): Promise<void>
   }
@@ -169,6 +169,7 @@ export function createWorkbenchApp(options: {
   profileBrowser?: ProfileBrowser
   runScript?: (item: CollectionItem, ctx: ScriptContext) => Promise<ScriptResult>
   runInspectScript?: (script: string) => Promise<ScriptResult>
+  runLoginScript?: (script: string) => Promise<ScriptResult>
   now?: () => Date
   newId?: () => string
 }): WorkbenchApp {
@@ -229,6 +230,11 @@ export function createWorkbenchApp(options: {
     options.runInspectScript ??
     (async (script: string): Promise<ScriptResult> =>
       (await runEgoScript({ script, timeoutMs: 60000 })).result)
+  const runLoginScript =
+    options.runLoginScript ??
+    (async (script: string): Promise<ScriptResult> =>
+      (await runEgoScript({ script, timeoutMs: 150000 })).result)
+  const loginService = createLoginService(db, { ego, runLoginScript, now, newId })
 
   const inspectWpsSpreadsheet: WorkbenchApp['collection']['inspectWpsSpreadsheet'] = async (input) => {
     const spreadsheet = wpsSpreadsheets.list().find((row) => row.id === input?.spreadsheetId)
@@ -326,7 +332,10 @@ export function createWorkbenchApp(options: {
       updateFields: (id, fields) => accounts.updateFields(id, fields),
       setLinks: (accountId, relationId, toAccountIds) =>
         accounts.setLinks(accountId, relationId, toAccountIds),
-      refreshLoginStatus: (id) => accounts.refreshLoginStatus(id),
+      checkLoginStatus: async (id) => {
+        assertAccountNotRemoving(id)
+        return loginService.checkLoginStatus(id)
+      },
       openEnv: async (id) => {
         assertAccountNotRemoving(id)
         await accounts.openEnv(id)

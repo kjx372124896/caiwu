@@ -38,7 +38,7 @@ const api: WorkbenchApi = {
     updateFields: (id, fields) => invoke(CHANNELS.accounts.updateFields, id, fields),
     setLinks: (accountId, relationId, toAccountIds) =>
       invoke(CHANNELS.accounts.setLinks, accountId, relationId, toAccountIds),
-    refreshLoginStatus: (id) => invoke(CHANNELS.accounts.refreshLoginStatus, id),
+    checkLoginStatus: (id) => invoke(CHANNELS.accounts.checkLoginStatus, id),
     remove: (id) => invoke(CHANNELS.accounts.remove, id),
     openEnv: (id) => invoke(CHANNELS.accounts.openEnv, id)
   },

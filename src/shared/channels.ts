@@ -41,7 +41,7 @@ export const CHANNELS = {
     setDefaultLoginUrl: 'wb:accounts:setDefaultLoginUrl',
     updateFields: 'wb:accounts:updateFields',
     setLinks: 'wb:accounts:setLinks',
-    refreshLoginStatus: 'wb:accounts:refreshLoginStatus',
+    checkLoginStatus: 'wb:accounts:checkLoginStatus',
     remove: 'wb:accounts:remove',
     openEnv: 'wb:accounts:openEnv'
   },

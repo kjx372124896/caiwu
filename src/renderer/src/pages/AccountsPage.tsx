@@ -307,9 +307,9 @@ export default function AccountsPage(): JSX.Element {
                           )}
                           <button type="button" disabled={busy} onClick={() => void runAction(() => window.workbench.accounts.openEnv(account.id))}>打开环境</button>
                           <button type="button" disabled={busy} onClick={() => void runAction(async () => {
-                            await window.workbench.accounts.refreshLoginStatus(account.id)
+                            await window.workbench.accounts.checkLoginStatus(account.id)
                             await reload(activeCategoryId)
-                          })}>刷新登录状态</button>
+                          })}>检测状态</button>
                           {account.id === WPS_ACCOUNT_ID && (
                             <button type="button" disabled={busy} onClick={() => void openWpsModal(account)}>管理在线表格</button>
                           )}

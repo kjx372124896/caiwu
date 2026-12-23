@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type Db, migrate, openDatabase } from '../db/database'
 import { EgoCliError, type EgoCli, type EgoProfile } from '../profiles/egoCli'
+import type { ProfileBrowser } from '../profiles/profileBrowser'
 import { createCategoryService, type CategoryService } from './categories'
 import { type AccountService, createAccountService } from './accounts'
 import { BUILTIN_LOGIN_URLS } from './loginDefaults'
@@ -36,7 +37,7 @@ interface Harness {
   ego: EgoState
   nowIso(): string
   advance(ms?: number): void
-  makeService(overrides?: { db?: Db; ego?: EgoCli; newId?: () => string; hasCollectedData?: (id: string) => Promise<boolean> }): AccountService
+  makeService(overrides?: { db?: Db; ego?: EgoCli; profileBrowser?: ProfileBrowser; newId?: () => string; hasCollectedData?: (id: string) => Promise<boolean> }): AccountService
 }
 
 const removeTestProfile = async (root: string, dir: string): Promise<void> => {
@@ -80,7 +81,7 @@ function setup(): Harness {
     createAccountService(overrides.db ?? db, {
       profileRoot: () => root,
       ego: overrides.ego ?? egoImpl,
-      profileBrowser: { openProfile: async () => {}, removeProfile: removeTestProfile },
+      profileBrowser: overrides.profileBrowser ?? { openProfile: async () => {}, removeProfile: removeTestProfile },
       now: () => clock,
       newId: overrides.newId ?? defaultNewId,
       hasCollectedData: overrides.hasCollectedData,
@@ -250,7 +251,7 @@ describe('account service – create', () => {
     const account = await svc.create({ categoryName: '聚水潭', name: '一号' })
 
     expect(account.profileDirName).toBe('聚水潭一号')
-    expect(account.loginStatus).toBe('ready')
+    expect(account.loginStatus).toBe('pending_login')
     expect(openProfile).not.toHaveBeenCalled()
     expect(readdirSync(h.root)).toEqual(['聚水潭一号'])
     expect(existsSync(join(existing, 'Preferences'))).toBe(true)
@@ -284,7 +285,7 @@ describe('account service – create', () => {
       get(target, prop) {
         if (prop === 'prepare') {
           return (sql: string) => {
-            if (sql.includes('UPDATE accounts SET login_status')) throw new Error('db write failed')
+            if (sql.includes('INSERT INTO accounts')) throw new Error('db write failed')
             return target.prepare(sql)
           }
         }
@@ -341,23 +342,40 @@ describe('account service – create', () => {
     expect(h.svc.list()).toEqual([])
   })
 
-  it('cleans up an automatically created category if the account creation probe fails unexpectedly', async () => {
+  it('cleans up an automatically created category if inserting the account fails unexpectedly', async () => {
     const h = setup()
-    h.ego.error = new Error('unexpected probe failure')
-    await expect(h.svc.create({ categoryName: '新分类', name: '一号' })).rejects.toThrow('unexpected probe failure')
+    const failingDb = new Proxy(h.db, {
+      get(target, prop) {
+        if (prop === 'prepare') {
+          return (sql: string) => {
+            if (sql.includes('INSERT INTO accounts')) throw new Error('insert failed')
+            return target.prepare(sql)
+          }
+        }
+        const value = Reflect.get(target, prop, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    const svc = h.makeService({ db: failingDb as unknown as Db })
+    await expect(svc.create({ categoryName: '新分类', name: '一号' })).rejects.toThrow('insert failed')
     expect(h.categories.list()).toEqual([])
     expect(h.svc.list()).toEqual([])
     expect(readdirSync(h.root)).toEqual([])
   })
 
-  it('preserves a new category if another account reused it while the first probe was pending', async () => {
+  it('preserves a new category if another account reused it while the first registration was pending', async () => {
     const h = setup()
-    let failProbe!: (err: Error) => void
-    const svc = h.makeService({ ego: { listProfiles: () => new Promise((_, reject) => { failProbe = reject }) } })
+    let failOpen!: (err: Error) => void
+    const svc = h.makeService({
+      profileBrowser: {
+        openProfile: () => new Promise<void>((_, reject) => { failOpen = reject }),
+        removeProfile: removeTestProfile,
+      },
+    })
     const first = svc.create({ categoryName: '新分类', name: '一号' })
     const second = await h.svc.create({ categoryName: '新分类', name: '二号' })
-    failProbe(new Error('probe failed'))
-    await expect(first).rejects.toThrow('probe failed')
+    failOpen(new Error('profile failed'))
+    await expect(first).rejects.toThrow('profile failed')
     expect(h.categories.list()).toHaveLength(1)
     expect(h.svc.list()).toEqual([second])
     expect(existsSync(join(h.root, second.profileDirName))).toBe(true)
@@ -382,7 +400,7 @@ describe('account service – create', () => {
       name: '一号',
       profileDirName: '聚水潭一号',
       defaultLoginUrl: JST_LOGIN_URL,
-      loginStatus: 'ready',
+      loginStatus: 'pending_login',
       note: '',
       createdAt: T0,
       updatedAt: T0,
@@ -406,7 +424,7 @@ describe('account service – create', () => {
     expect(row).toEqual({
       category_id: jst.id,
       profile_dir_name: '聚水潭一号',
-      login_status: 'ready',
+      login_status: 'pending_login',
       created_at: T0,
       updated_at: T0,
     })
@@ -448,13 +466,13 @@ describe('account service – create', () => {
     expect(acc.loginStatus).toBe('pending_login')
     expect(acc.fields).toEqual({ shop_name: '淘宝一号店' })
     expect(acc.links).toEqual({})
-    expect(h.ego.calls).toBe(1)
+    expect(h.ego.calls).toBe(0)
   })
 
-  it('marks the account pending_login when no ego profile matches the directory id', async () => {
+  it('keeps newly created accounts pending_login even when ego profiles exist', async () => {
     const h = setup()
     const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
-    // A different profile whose *name* matches must not count; only the profile id is compared.
+    // Creation never marks an account ready; only a real login check does.
     h.ego.profiles = [{ id: 'other-id', name: '店铺A Shop', isDefault: true }]
 
     const acc = await h.svc.create({ categoryId: store.id, name: 'A Shop' })
@@ -467,23 +485,30 @@ describe('account service – create', () => {
   it('still creates the account as pending_login when ego listProfiles throws EgoCliError', async () => {
     const h = setup()
     const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
+    mkdirSync(join(h.root, '店铺A Shop'))
     h.ego.error = new EgoCliError('ego-browser not installed')
 
     const acc = await h.svc.create({ categoryId: store.id, name: 'A Shop' })
 
     expect(acc.loginStatus).toBe('pending_login')
+    expect(acc.profileDirName).toBe('店铺A Shop (2)')
     expect(existsSync(join(h.root, acc.profileDirName))).toBe(true)
     expect(h.svc.list().map((a) => a.id)).toEqual([acc.id])
   })
 
-  it('cleans up directory and rows when an unexpected ego error happens after insert', async () => {
+  it('cleans up directory and rows when profile registration fails unexpectedly after insert', async () => {
     const h = setup()
     const f = await linkFixture(h)
     const ali = await h.svc.create({ categoryId: f.alipay.id, name: 'Ali One' })
-    h.ego.error = new Error('unexpected ego failure')
+    const svc = h.makeService({
+      profileBrowser: {
+        openProfile: async () => { throw new Error('unexpected ego failure') },
+        removeProfile: removeTestProfile,
+      },
+    })
 
     await expect(
-      h.svc.create({
+      svc.create({
         categoryId: f.shop.id,
         name: 'A Shop',
         fields: { shop_name: 'A 店' },
@@ -514,7 +539,9 @@ describe('account service – create', () => {
       get(target, prop) {
         if (prop === 'prepare') {
           return (sql: string) => {
-            if (sql.includes('UPDATE accounts SET login_status')) throw new Error('db write failed')
+            if (sql.includes('FROM accounts a') && sql.includes('WHERE a.id = ?')) {
+              throw new Error('db read failed')
+            }
             return target.prepare(sql)
           }
         }
@@ -526,7 +553,7 @@ describe('account service – create', () => {
 
     await expect(
       svc.create({ categoryId: store.id, name: 'A Shop', fields: { shop_name: 'A 店' } }),
-    ).rejects.toThrow('db write failed')
+    ).rejects.toThrow('db read failed')
 
     expect(existsSync(join(h.root, '店铺A Shop'))).toBe(false)
     expect(readdirSync(h.root)).toEqual([])
@@ -1000,58 +1027,6 @@ describe('account service – list, rename and updateFields', () => {
       h.svc.updateFields(acc.id, { shop_name: null as unknown as string }),
     ).toThrow('字段值必须为文本：shop_name')
     expect(h.svc.get(acc.id).fields).toEqual({})
-  })
-})
-
-describe('account service – refreshLoginStatus', () => {
-  it('sets ready when the profile directory is present and bumps updated_at', async () => {
-    const h = setup()
-    const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
-    const acc = await h.svc.create({ categoryId: store.id, name: 'Shop A' })
-    expect(acc.loginStatus).toBe('pending_login')
-
-    h.advance()
-    h.ego.profiles = [{ id: acc.profileDirName, name: 'whatever', isDefault: false }]
-    await expect(h.svc.refreshLoginStatus(acc.id)).resolves.toBe('ready')
-
-    const after = h.svc.get(acc.id)
-    expect(after.loginStatus).toBe('ready')
-    expect(after.updatedAt).toBe(h.nowIso())
-    const row = h.db.prepare('SELECT login_status FROM accounts WHERE id = ?').get(acc.id) as unknown as {
-      login_status: string
-    }
-    expect(row.login_status).toBe('ready')
-  })
-
-  it('sets pending_login when the profile is absent (including previously expired accounts)', async () => {
-    const h = setup()
-    const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
-    h.ego.profiles = [{ id: '店铺Shop A', name: 'Shop A', isDefault: false }]
-    const acc = await h.svc.create({ categoryId: store.id, name: 'Shop A' })
-    expect(acc.loginStatus).toBe('ready')
-    h.db.prepare("UPDATE accounts SET login_status = 'expired' WHERE id = ?").run(acc.id)
-
-    h.ego.profiles = [{ id: 'someone-else', name: acc.profileDirName, isDefault: true }]
-    await expect(h.svc.refreshLoginStatus(acc.id)).resolves.toBe('pending_login')
-    expect(h.svc.get(acc.id).loginStatus).toBe('pending_login')
-  })
-
-  it('propagates EgoCliError and leaves the stored status untouched', async () => {
-    const h = setup()
-    const store = h.categories.create({ name: '店铺', profilePrefix: 'store' })
-    const acc = await h.svc.create({ categoryId: store.id, name: 'Shop A' })
-    h.db.prepare("UPDATE accounts SET login_status = 'ready' WHERE id = ?").run(acc.id)
-    const boom = new EgoCliError('ego-browser timed out')
-    h.ego.error = boom
-
-    await expect(h.svc.refreshLoginStatus(acc.id)).rejects.toBe(boom)
-    expect(h.svc.get(acc.id).loginStatus).toBe('ready')
-  })
-
-  it('rejects for an unknown account without calling ego', async () => {
-    const h = setup()
-    await expect(h.svc.refreshLoginStatus('missing')).rejects.toThrow(/账号不存在/)
-    expect(h.ego.calls).toBe(0)
   })
 })
 

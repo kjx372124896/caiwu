@@ -6,6 +6,7 @@ import type { IpcMain } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from '../core/app'
 import { BUILTIN_LOGIN_URLS } from '../core/accounts/loginDefaults'
+import { LOGIN_MESSAGES } from '../core/accounts/loginFlow'
 import { writeCollectionRows } from '../core/data/tables'
 import { openDatabase } from '../core/db/database'
 import { ALIPAY_BILL_HEADERS } from '../core/imports/alipayBill'
@@ -47,7 +48,7 @@ const EXPECTED_TREE: Record<string, string[]> = {
     'setDefaultLoginUrl',
     'updateFields',
     'setLinks',
-    'refreshLoginStatus',
+    'checkLoginStatus',
     'remove',
     'openEnv',
   ],
@@ -334,6 +335,18 @@ describe('registerIpc', () => {
     expect(await call(CHANNELS.collection.bindings)).toEqual(expect.arrayContaining([
       expect.objectContaining({ itemId: 'jst-orders', categoryId: account.categoryId, accountIds: [account.id] }),
     ]))
+  })
+
+  it('checks login status through IPC and reports pending_login when the ego profile is missing', async () => {
+    const account = (await call(CHANNELS.accounts.create, {
+      categoryName: '聚水潭', name: '检测账号',
+    })) as { id: string }
+    await expect(call(CHANNELS.accounts.checkLoginStatus, account.id)).resolves.toEqual({
+      accountId: account.id,
+      status: 'pending_login',
+      outcome: 'profile_missing',
+      message: LOGIN_MESSAGES.profileMissing,
+    })
   })
 
   it('reveals a local raw file in its folder', async () => {

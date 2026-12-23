@@ -49,7 +49,6 @@ export interface AccountService {
   setDefaultLoginUrl(id: string, url: string): void
   updateFields(id: string, fields: Record<string, string>): void
   setLinks(accountId: string, relationId: string, toAccountIds: string[]): void
-  refreshLoginStatus(id: string): Promise<LoginStatus>
   openEnv(id: string): Promise<void>
   remove(id: string): Promise<void>
 }
@@ -317,13 +316,11 @@ export function createAccountService(
     }
 
     // An existing EGO profile in the shared User Data root is reused instead of creating a duplicate.
-    let reusedProfiles: Awaited<ReturnType<EgoCli['listProfiles']>> | null = null
     let reused = false
     if (existsSync(join(root, baseDir))) {
       try {
         const profiles = await deps.ego.listProfiles()
         if (Array.isArray(profiles)) {
-          reusedProfiles = profiles
           reused = profiles.some((p) => p.id === baseDir)
         }
       } catch (err) {
@@ -365,26 +362,12 @@ export function createAccountService(
         insertLinks(id, links)
       })
 
-      if (reused) {
-        // The EGO profile already exists; mark it ready from the profile list we just read.
-        if (reusedProfiles?.some((p) => p.id === dir)) {
-          db.prepare("UPDATE accounts SET login_status = 'ready' WHERE id = ?").run(id)
-        }
-      } else {
+      if (!reused) {
         // Initialize this profile inside the existing shared EGO User Data root.
         await deps.profileBrowser.openProfile(root, dir, { displayName: `${category.name}${name}` })
-
-        // Registration is separate from website login; this is only a readiness probe.
-        try {
-          const profiles = await deps.ego.listProfiles()
-          if (Array.isArray(profiles) && profiles.some((p) => p.id === dir)) {
-            db.prepare("UPDATE accounts SET login_status = 'ready' WHERE id = ?").run(id)
-          }
-        } catch (err) {
-          if (!(err instanceof EgoCliError)) throw err
-        }
       }
 
+      // Login status stays pending_login until a real login check (or collection) succeeds.
       return get(id)
     } catch (err) {
       // Best-effort cleanup of both sides so no half-created account remains.
@@ -484,22 +467,6 @@ export function createAccountService(
     })
   }
 
-  async function refreshLoginStatus(id: string): Promise<LoginStatus> {
-    const account = requireAccount(id)
-    // EgoCliError (and any other failure) propagates to the caller; stored status stays untouched.
-    const profiles = await deps.ego.listProfiles()
-    const status: LoginStatus =
-      Array.isArray(profiles) && profiles.some((p) => p.id === account.profile_dir_name)
-        ? 'ready'
-        : 'pending_login'
-    db.prepare('UPDATE accounts SET login_status = ?, updated_at = ? WHERE id = ?').run(
-      status,
-      now().toISOString(),
-      id,
-    )
-    return status
-  }
-
   const openEnv = async (id: string): Promise<void> => {
     const account = requireAccount(id)
     if (id === WPS_ACCOUNT_ID) {
@@ -562,7 +529,6 @@ export function createAccountService(
     setDefaultLoginUrl,
     updateFields,
     setLinks,
-    refreshLoginStatus,
     openEnv,
     remove,
   }

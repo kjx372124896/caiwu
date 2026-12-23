@@ -63,7 +63,9 @@ function stubWorkbench() {
       setDefaultLoginUrl: vi.fn().mockResolvedValue(undefined),
       updateFields: vi.fn(), setLinks: vi.fn(),
       openEnv: vi.fn().mockResolvedValue(undefined),
-      refreshLoginStatus: vi.fn().mockResolvedValue('ready'),
+      checkLoginStatus: vi.fn().mockResolvedValue({
+        accountId: 'acc1', status: 'ready', outcome: 'already_logged_in', message: '',
+      }),
       remove: vi.fn().mockResolvedValue(undefined),
     },
   }
@@ -377,7 +379,7 @@ describe('AccountsPage', () => {
     expect(api.accounts.rename).not.toHaveBeenCalled()
   })
 
-  it('opens environments, refreshes status and deletes confirmed accounts', async () => {
+  it('opens environments, checks status and deletes confirmed accounts', async () => {
     const api = stubWorkbench()
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     const user = userEvent.setup()
@@ -386,8 +388,11 @@ describe('AccountsPage', () => {
     await user.click(screen.getByRole('button', { name: '打开环境' }))
     expect(api.accounts.openEnv).toHaveBeenCalledWith('acc1')
     api.accounts.list.mockResolvedValue([{ ...ACCOUNT, loginStatus: 'pending_login' }])
-    await user.click(screen.getByRole('button', { name: '刷新登录状态' }))
+    await user.click(screen.getByRole('button', { name: '检测状态' }))
+    expect(api.accounts.checkLoginStatus).toHaveBeenCalledWith('acc1')
     expect(await screen.findByText('待登录')).toBeInTheDocument()
+    const nav = screen.getByRole('navigation', { name: '账号分类' })
+    expect(within(nav).getByRole('button', { name: 'WPS' })).toBeInTheDocument()
     api.accounts.list.mockResolvedValue([])
     await user.click(screen.getByRole('button', { name: '删除' }))
     expect(await screen.findByText('暂无账号')).toBeInTheDocument()
@@ -428,7 +433,7 @@ describe('AccountsPage', () => {
     expect(screen.queryByRole('button', { name: '新增账号' })).not.toBeInTheDocument()
     expect(within(screen.getByRole('table')).getAllByText('WPS').length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: '打开环境' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '刷新登录状态' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '检测状态' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '删除' })).not.toBeInTheDocument()
 

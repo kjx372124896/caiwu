@@ -82,8 +82,8 @@ export function registerIpc(
     (accountId: string, relationId: string, toAccountIds: string[]) =>
       app.accounts.setLinks(accountId, relationId, toAccountIds)
   )
-  handle(CHANNELS.accounts.refreshLoginStatus, (id: string) =>
-    app.accounts.refreshLoginStatus(id)
+  handle(CHANNELS.accounts.checkLoginStatus, (id: string) =>
+    app.accounts.checkLoginStatus(id)
   )
   handle(CHANNELS.accounts.remove, (id: string) => app.accounts.remove(id))
   handle(CHANNELS.accounts.openEnv, (id: string) => app.accounts.openEnv(id))

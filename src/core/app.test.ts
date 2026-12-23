@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createWorkbenchApp, type WorkbenchApp } from './app'
 import { BUILTIN_LOGIN_URLS } from './accounts/loginDefaults'
+import { LOGIN_MESSAGES } from './accounts/loginFlow'
 import type { CollectionItem, ScriptContext, ScriptResult } from './collection/types'
 import { migrate, openDatabase } from './db/database'
 import type { EgoCli, EgoProfile } from './profiles/egoCli'
@@ -270,19 +271,55 @@ describe('workbench app', () => {
     expect(app.accounts.list().map((x) => x.id)).toEqual(['builtin-wps-account'])
   })
 
-  it('passes through accounts.refreshLoginStatus to the ego profile list', async () => {
+  it('checks real login status through the login script and updates the account list', async () => {
     let profiles: EgoProfile[] = []
+    const scripts: string[] = []
     const ego: EgoCli = { listProfiles: async () => profiles }
-    const app = openApp({ ego })
+    const app = openApp({
+      ego,
+      runLoginScript: async (script) => {
+        scripts.push(script)
+        return { status: 'ok', downloads: [], data: { outcome: 'auto_login_success', message: '' } }
+      },
+    })
 
     const cat = app.categories.list().find((c) => c.name === '聚水潭')!
     const account = await app.accounts.create({ categoryId: cat.id, name: '联调账号' })
     expect(account.loginStatus).toBe('pending_login')
 
-    await expect(app.accounts.refreshLoginStatus(account.id)).resolves.toBe('pending_login')
     profiles = [{ id: account.profileDirName, name: account.name, isDefault: true }]
-    await expect(app.accounts.refreshLoginStatus(account.id)).resolves.toBe('ready')
-    expect(app.accounts.list()[0].loginStatus).toBe('ready')
+    await expect(app.accounts.checkLoginStatus(account.id)).resolves.toEqual({
+      accountId: account.id,
+      status: 'ready',
+      outcome: 'auto_login_success',
+      message: '',
+    })
+    expect(app.accounts.list().find((a) => a.id === account.id)!.loginStatus).toBe('ready')
+    expect(scripts).toHaveLength(1)
+    expect(scripts[0]).toContain('"mode":"check"')
+  })
+
+  it('reports pending_login without running the login script when the ego profile is missing', async () => {
+    let scriptCalls = 0
+    const app = openApp({
+      ego: { listProfiles: async () => [] },
+      runLoginScript: async () => {
+        scriptCalls += 1
+        return { status: 'ok', downloads: [], data: { outcome: 'already_logged_in', message: '' } }
+      },
+    })
+
+    const cat = app.categories.list().find((c) => c.name === '聚水潭')!
+    const account = await app.accounts.create({ categoryId: cat.id, name: '联调账号' })
+
+    await expect(app.accounts.checkLoginStatus(account.id)).resolves.toEqual({
+      accountId: account.id,
+      status: 'pending_login',
+      outcome: 'profile_missing',
+      message: LOGIN_MESSAGES.profileMissing,
+    })
+    expect(scriptCalls).toBe(0)
+    expect(app.accounts.list().find((a) => a.id === account.id)!.loginStatus).toBe('pending_login')
   })
 
   it('wires collection, dynamic data tables and raw files end to end', async () => {
