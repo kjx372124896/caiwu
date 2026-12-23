@@ -1,6 +1,12 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
 import type { Account, LoginStatus } from '../../../core/accounts/accounts'
 import type { Category } from '../../../core/accounts/categories'
+import type {
+  LoginBatchResult,
+  LoginCheckOutcome,
+  LoginCheckProgress,
+  LoginCheckResult,
+} from '../../../core/accounts/loginService'
 import { WPS_ACCOUNT_ID, WPS_CATEGORY_ID } from '../../../core/accounts/wpsConstants'
 import Modal from '../components/Modal'
 
@@ -8,6 +14,52 @@ const LOGIN_STATUS_LABELS: Record<LoginStatus, string> = {
   pending_login: '待登录',
   ready: '已就绪',
   expired: '登录失效',
+}
+
+const LOGIN_CHECK_OUTCOME_LABELS: Record<LoginCheckOutcome, string> = {
+  already_logged_in: '在线',
+  auto_login_success: '自动重登成功',
+  manual_login_required: '需人工登录',
+  profile_missing: '环境未初始化',
+  not_configured: '未配置登录页',
+}
+
+const LOGIN_CHECK_OUTCOME_ORDER: LoginCheckOutcome[] = [
+  'already_logged_in',
+  'auto_login_success',
+  'manual_login_required',
+  'profile_missing',
+  'not_configured',
+]
+
+function formatBatchNotice(batch: LoginBatchResult, accounts: Account[]): string[] {
+  const counts = new Map<LoginCheckOutcome, number>()
+  for (const result of batch.results) {
+    counts.set(result.outcome, (counts.get(result.outcome) ?? 0) + 1)
+  }
+  const parts: string[] = []
+  for (const outcome of LOGIN_CHECK_OUTCOME_ORDER) {
+    const count = counts.get(outcome) ?? 0
+    if (count > 0) parts.push(`${count} 个${LOGIN_CHECK_OUTCOME_LABELS[outcome]}`)
+  }
+  if (batch.errors.length > 0) parts.push(`${batch.errors.length} 个检测失败`)
+
+  const accountNameById = new Map(accounts.map((account) => [account.id, account.name]))
+  const issues: string[] = []
+  for (const result of batch.results) {
+    if (result.outcome === 'already_logged_in' || result.outcome === 'auto_login_success') continue
+    const accountName = accountNameById.get(result.accountId) ?? result.accountId
+    issues.push(`${accountName}：${result.message || LOGIN_CHECK_OUTCOME_LABELS[result.outcome]}`)
+  }
+  for (const error of batch.errors) {
+    issues.push(`${error.accountName}：检测失败：${error.message}`)
+  }
+  return [`检测完成：${parts.join('，')}`, ...issues]
+}
+
+function formatSingleNotice(account: Account, result: LoginCheckResult): string {
+  const label = LOGIN_CHECK_OUTCOME_LABELS[result.outcome]
+  return `${account.name}：${label}${result.message ? `（${result.message}）` : ''}`
 }
 
 type AccountModal =
@@ -37,6 +89,8 @@ export default function AccountsPage(): JSX.Element {
   const [wpsRows, setWpsRows] = useState<WpsSpreadsheetDraft[]>([])
   const [wpsLoading, setWpsLoading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [checkProgress, setCheckProgress] = useState<LoginCheckProgress | null>(null)
+  const [noticeLines, setNoticeLines] = useState<string[]>([])
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
 
@@ -77,6 +131,13 @@ export default function AccountsPage(): JSX.Element {
       if (mountedRef.current) setError(err instanceof Error ? err.message : String(err))
     })
     return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    const unsubscribe = window.workbench.accounts.onLoginCheckProgress((progress) => {
+      if (mountedRef.current) setCheckProgress(progress)
+    })
+    return () => { unsubscribe?.() }
   }, [])
 
   const openModal = (next: AccountModal): void => {
@@ -159,6 +220,36 @@ export default function AccountsPage(): JSX.Element {
     })
   }
 
+  const handleCheckAll = async (): Promise<void> => {
+    setNoticeLines([])
+    setCheckProgress({ index: 0, total: accounts.length, accountId: '', accountName: '' })
+    try {
+      const batch = await window.workbench.accounts.checkAllLoginStatus()
+      if (!mountedRef.current) return
+      const statusById = new Map(batch.results.map((result) => [result.accountId, result.status]))
+      setAccounts((current) =>
+        current.map((account) => {
+          const nextStatus = statusById.get(account.id)
+          return nextStatus ? { ...account, loginStatus: nextStatus } : account
+        }),
+      )
+      await reload(activeCategoryId)
+      if (!mountedRef.current) return
+      setNoticeLines(formatBatchNotice(batch, accounts))
+    } finally {
+      if (mountedRef.current) setCheckProgress(null)
+    }
+  }
+
+  const handleCheckOne = async (account: Account): Promise<void> => {
+    setCheckProgress(null)
+    setNoticeLines([])
+    const result = await window.workbench.accounts.checkLoginStatus(account.id)
+    await reload(activeCategoryId)
+    if (!mountedRef.current) return
+    setNoticeLines([formatSingleNotice(account, result)])
+  }
+
   const openWpsModal = async (account: Account): Promise<void> => {
     setError(null)
     setWpsRows([])
@@ -213,6 +304,18 @@ export default function AccountsPage(): JSX.Element {
   return (
     <section className="accounts-page">
       {error && !modal && <div className="error-banner" role="alert">{error}</div>}
+      {noticeLines.length > 0 && (
+        <div className="notice-banner" role="status">
+          <p>{noticeLines[0]}</p>
+          {noticeLines.length > 1 && (
+            <ul>
+              {noticeLines.slice(1).map((line, index) => (
+                <li key={`${index}-${line}`}>{line}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       <nav className="category-nav" aria-label="账号分类">
         <div className="category-tabs">
@@ -261,6 +364,19 @@ export default function AccountsPage(): JSX.Element {
             {activeCategory && <span className="current-category">当前分类：{activeCategory.name}</span>}
           </div>
           <div className="toolbar">
+            {checkProgress && (
+              <span className="login-check-progress" aria-live="polite">
+                {checkProgress.index > 0
+                  ? `正在检测 ${checkProgress.index}/${checkProgress.total}：${checkProgress.accountName}`
+                  : '正在检测…'}
+              </span>
+            )}
+            <button
+              type="button"
+              className="check-all-login-button"
+              disabled={busy || accounts.length === 0}
+              onClick={() => void runAction(handleCheckAll)}
+            >{checkProgress ? '检测中…' : '一键检测状态'}</button>
             {!isWpsCategory && (
               <button
                 type="button"
@@ -306,10 +422,7 @@ export default function AccountsPage(): JSX.Element {
                             }}>编辑</button>
                           )}
                           <button type="button" disabled={busy} onClick={() => void runAction(() => window.workbench.accounts.openEnv(account.id))}>打开环境</button>
-                          <button type="button" disabled={busy} onClick={() => void runAction(async () => {
-                            await window.workbench.accounts.checkLoginStatus(account.id)
-                            await reload(activeCategoryId)
-                          })}>检测状态</button>
+                          <button type="button" disabled={busy} onClick={() => void runAction(() => handleCheckOne(account))}>检测状态</button>
                           {account.id === WPS_ACCOUNT_ID && (
                             <button type="button" disabled={busy} onClick={() => void openWpsModal(account)}>管理在线表格</button>
                           )}

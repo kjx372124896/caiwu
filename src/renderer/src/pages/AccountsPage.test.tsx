@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import '@testing-library/jest-dom/vitest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorkbenchApi } from '../../../shared/api'
 import type { Account } from '../../../core/accounts/accounts'
+import type {
+  LoginBatchResult,
+  LoginCheckProgress,
+  LoginCheckResult,
+} from '../../../core/accounts/loginService'
 import AccountsPage from './AccountsPage'
 
 const JST_URL = 'https://account.scm121.com/user/login'
@@ -19,6 +24,9 @@ const ACCOUNT: Account = {
 const STORE_ACCOUNT: Account = {
   ...ACCOUNT, id: 'acc2', categoryId: 'cat-store', name: '店铺一号', profileDirName: 'store-acct-222222',
   defaultLoginUrl: STORE_URL,
+}
+const SECOND_JST_ACCOUNT: Account = {
+  ...ACCOUNT, id: 'acc-jst-2', name: '聚水潭二号', profileDirName: 'jst-acct-222222', loginStatus: 'expired',
 }
 const SELF_CATEGORY = { id: 'cat-custom', name: '自建分类', profilePrefix: 'custom', sortOrder: 5, isBuiltin: false }
 const SELF_ACCOUNT: Account = {
@@ -65,7 +73,9 @@ function stubWorkbench() {
       openEnv: vi.fn().mockResolvedValue(undefined),
       checkLoginStatus: vi.fn().mockResolvedValue({
         accountId: 'acc1', status: 'ready', outcome: 'already_logged_in', message: '',
-      }),
+      } satisfies LoginCheckResult),
+      checkAllLoginStatus: vi.fn().mockResolvedValue({ results: [], errors: [] } satisfies LoginBatchResult),
+      onLoginCheckProgress: vi.fn((_listener: (progress: LoginCheckProgress) => void) => () => {}),
       remove: vi.fn().mockResolvedValue(undefined),
     },
   }
@@ -397,6 +407,156 @@ describe('AccountsPage', () => {
     await user.click(screen.getByRole('button', { name: '删除' }))
     expect(await screen.findByText('暂无账号')).toBeInTheDocument()
     expect(api.accounts.remove).toHaveBeenCalledWith('acc1')
+  })
+
+  it('shows a one-click login status check button in the toolbar and disables it when there are no accounts', async () => {
+    const api = stubWorkbench()
+    api.accounts.list.mockResolvedValue([])
+    render(<AccountsPage />)
+    const button = await screen.findByRole('button', { name: '一键检测状态' })
+    expect(button).toBeDisabled()
+    expect(api.accounts.onLoginCheckProgress).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('暂无账号')).toBeInTheDocument()
+  })
+
+  it('checks all accounts with progress, disables controls while running and shows the summary and updated badges', async () => {
+    const api = stubWorkbench()
+    api.accounts.list.mockResolvedValueOnce([ACCOUNT, SECOND_JST_ACCOUNT])
+    let resolveCheck!: (batch: LoginBatchResult) => void
+    api.accounts.checkAllLoginStatus.mockImplementation(
+      () => new Promise<LoginBatchResult>((resolve) => { resolveCheck = resolve }),
+    )
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+    await screen.findByText('聚水潭一号')
+    expect(screen.getByText('登录失效')).toBeInTheDocument()
+    expect(api.accounts.list).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: '一键检测状态' }))
+    expect(api.accounts.checkAllLoginStatus).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: '检测中…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '新增账号' })).toBeDisabled()
+    const nav = screen.getByRole('navigation', { name: '账号分类' })
+    expect(within(nav).getByRole('button', { name: '店铺账号' })).toBeDisabled()
+    expect(within(nav).getByRole('button', { name: /新增分类/ })).toBeDisabled()
+    const firstRow = screen.getByText('聚水潭一号').closest('tr') as HTMLElement
+    expect(within(firstRow).getByRole('button', { name: '检测状态' })).toBeDisabled()
+    expect(within(firstRow).getByRole('button', { name: '编辑' })).toBeDisabled()
+    expect(screen.getByText('正在检测…')).toBeInTheDocument()
+
+    const listener = api.accounts.onLoginCheckProgress.mock.calls[0][0]
+    act(() => {
+      listener({ index: 1, total: 2, accountId: 'acc1', accountName: '聚水潭一号' })
+    })
+    const progress = screen.getByText('正在检测 1/2：聚水潭一号')
+    expect(progress).toHaveClass('login-check-progress')
+    expect(progress).toHaveAttribute('aria-live', 'polite')
+
+    api.accounts.list.mockResolvedValue([ACCOUNT, { ...SECOND_JST_ACCOUNT, loginStatus: 'ready' }])
+    await act(async () => {
+      resolveCheck({
+        results: [
+          { accountId: 'acc1', status: 'ready', outcome: 'already_logged_in', message: '' },
+          { accountId: 'acc-jst-2', status: 'ready', outcome: 'auto_login_success', message: '' },
+        ],
+        errors: [],
+      })
+    })
+
+    const summary = screen.getByRole('status')
+    expect(summary.querySelector('p')?.textContent).toBe('检测完成：1 个在线，1 个自动重登成功')
+    expect(within(summary).queryByRole('list')).not.toBeInTheDocument()
+    expect(screen.queryByText('正在检测 1/2：聚水潭一号')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '一键检测状态' })).toBeEnabled()
+    expect(api.accounts.list).toHaveBeenCalledTimes(2)
+    expect(screen.getAllByText('已就绪')).toHaveLength(2)
+    expect(screen.queryByText('登录失效')).not.toBeInTheDocument()
+  })
+
+  it('summarizes manual login outcomes and batch errors with account issue lines', async () => {
+    const api = stubWorkbench()
+    api.accounts.list
+      .mockResolvedValueOnce([ACCOUNT, SECOND_JST_ACCOUNT])
+      .mockResolvedValue([{ ...ACCOUNT, loginStatus: 'expired' }, SECOND_JST_ACCOUNT])
+    api.accounts.checkAllLoginStatus.mockResolvedValue({
+      results: [
+        { accountId: 'acc1', status: 'expired', outcome: 'manual_login_required', message: '需要人工完成验证' },
+      ],
+      errors: [{ accountId: 'acc-jst-2', accountName: '聚水潭二号', message: '浏览器启动失败' }],
+    })
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+    await screen.findByText('聚水潭一号')
+
+    await user.click(screen.getByRole('button', { name: '一键检测状态' }))
+    const summary = await screen.findByRole('status')
+    await waitFor(() =>
+      expect(summary.querySelector('p')?.textContent).toBe('检测完成：1 个需人工登录，1 个检测失败'),
+    )
+    const items = within(summary).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      '聚水潭一号：需要人工完成验证',
+      '聚水潭二号：检测失败：浏览器启动失败',
+    ])
+  })
+
+  it('keeps the fixed outcome order and falls back to outcome labels when messages are empty', async () => {
+    const api = stubWorkbench()
+    api.accounts.list.mockResolvedValue([ACCOUNT, SECOND_JST_ACCOUNT])
+    api.accounts.checkAllLoginStatus.mockResolvedValue({
+      results: [
+        { accountId: 'acc-jst-2', status: 'expired', outcome: 'not_configured', message: '' },
+        { accountId: 'acc1', status: 'expired', outcome: 'profile_missing', message: '' },
+      ],
+      errors: [],
+    })
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+    await screen.findByText('聚水潭一号')
+
+    await user.click(screen.getByRole('button', { name: '一键检测状态' }))
+    const summary = await screen.findByRole('status')
+    await waitFor(() =>
+      expect(summary.querySelector('p')?.textContent).toBe('检测完成：1 个环境未初始化，1 个未配置登录页'),
+    )
+    expect(within(summary).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      '聚水潭二号：未配置登录页',
+      '聚水潭一号：环境未初始化',
+    ])
+  })
+
+  it('shows the single-account check result message with the updated status badge', async () => {
+    const api = stubWorkbench()
+    api.accounts.checkLoginStatus.mockResolvedValue({
+      accountId: 'acc1', status: 'expired', outcome: 'manual_login_required', message: '需要人工完成验证',
+    })
+    api.accounts.list.mockResolvedValue([{ ...ACCOUNT, loginStatus: 'expired' }])
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+    await screen.findByText('聚水潭一号')
+
+    await user.click(screen.getByRole('button', { name: '检测状态' }))
+    expect(api.accounts.checkLoginStatus).toHaveBeenCalledWith('acc1')
+    expect(await screen.findByText('登录失效')).toBeInTheDocument()
+    const summary = screen.getByRole('status')
+    expect(summary.querySelector('p')?.textContent).toBe('聚水潭一号：需人工登录（需要人工完成验证）')
+    expect(within(summary).queryByRole('list')).not.toBeInTheDocument()
+    expect(api.accounts.checkAllLoginStatus).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '一键检测状态' })).toBeEnabled()
+  })
+
+  it('shows an error banner and restores the one-click check button when the batch API rejects', async () => {
+    const api = stubWorkbench()
+    api.accounts.checkAllLoginStatus.mockRejectedValue(new Error('登录检测服务不可用'))
+    const user = userEvent.setup()
+    render(<AccountsPage />)
+    await screen.findByText('聚水潭一号')
+
+    await user.click(screen.getByRole('button', { name: '一键检测状态' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('登录检测服务不可用')
+    expect(screen.getByRole('button', { name: '一键检测状态' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '检测中…' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
   it('shows loading errors', async () => {
